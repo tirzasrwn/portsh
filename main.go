@@ -1,0 +1,252 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"golang.org/x/term"
+)
+
+type options struct {
+	curlFile string
+	insecure bool
+	timeout  time.Duration
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "portsh:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var opts options
+	flag.StringVar(&opts.curlFile, "curl-file", "", "read the copied Portainer exec endpoint cURL command from a file")
+	flag.BoolVar(&opts.insecure, "insecure", false, "skip TLS certificate verification")
+	flag.DurationVar(&opts.timeout, "timeout", 30*time.Second, "HTTP and WebSocket connection timeout")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: portsh [options] [copied exec cURL command]")
+		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /docker/containers/<id>/exec.")
+		fmt.Fprintln(flag.CommandLine.Output(), "Do not copy the /api/websocket/exec request; portsh creates that connection.")
+		fmt.Fprintln(flag.CommandLine.Output(), "\nOptions:")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+
+	raw, err := readCurlInput(opts.curlFile, flag.Args())
+	if err != nil {
+		return err
+	}
+	req, err := parseCurl(raw)
+	if err != nil {
+		return err
+	}
+	if req.insecure {
+		opts.insecure = true
+	}
+
+	execID, err := createExec(req, opts)
+	if err != nil {
+		return err
+	}
+	return attach(req, execID, opts)
+}
+
+func readCurlInput(path string, args []string) (string, error) {
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read cURL file: %w", err)
+		}
+		return string(data), nil
+	}
+	if len(args) > 0 {
+		return strings.Join(args, " "), nil
+	}
+	info, err := os.Stdin.Stat()
+	if err != nil {
+		return "", fmt.Errorf("inspect stdin: %w", err)
+	}
+	if info.Mode()&os.ModeCharDevice != 0 {
+		return "", errors.New("provide the copied Portainer exec endpoint cURL command through stdin, --curl-file, or arguments; use portsh -h for instructions")
+	}
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	return string(data), nil
+}
+
+func createExec(c curlRequest, opts options) (string, error) {
+	transport := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.insecure}}
+	client := &http.Client{Transport: transport, Timeout: opts.timeout}
+	req, err := http.NewRequest(http.MethodPost, c.url.String(), bytes.NewReader(c.body))
+	if err != nil {
+		return "", fmt.Errorf("create request: %w", err)
+	}
+	copyHeaders(req.Header, c.headers)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("create exec: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", responseError("create exec", resp)
+	}
+	var result struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", fmt.Errorf("decode exec response: %w", err)
+	}
+	if result.ID == "" {
+		return "", errors.New("exec response did not contain an Id")
+	}
+	return result.ID, nil
+}
+
+func attach(c curlRequest, execID string, opts options) error {
+	endpointID, err := endpointID(c.url.Path)
+	if err != nil {
+		return err
+	}
+	wsURL := &url.URL{Scheme: "wss", Host: c.url.Host, Path: "/api/websocket/exec"}
+	if c.url.Scheme == "http" {
+		wsURL.Scheme = "ws"
+	}
+	query := wsURL.Query()
+	query.Set("endpointId", endpointID)
+	query.Set("id", execID)
+	wsURL.RawQuery = query.Encode()
+
+	headers := http.Header{}
+	for _, key := range []string{"Cookie", "Origin", "X-CSRF-Token", "Authorization", "X-API-Key"} {
+		if value := c.headers.Get(key); value != "" {
+			headers.Set(key, value)
+		}
+	}
+	if headers.Get("Origin") == "" {
+		headers.Set("Origin", c.url.Scheme+"://"+c.url.Host)
+	}
+	dialer := websocket.Dialer{HandshakeTimeout: opts.timeout, TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.insecure}}
+	conn, resp, err := dialer.Dial(wsURL.String(), headers)
+	if err != nil {
+		if resp != nil {
+			return responseError("connect WebSocket", resp)
+		}
+		return fmt.Errorf("connect WebSocket: %w", err)
+	}
+	defer conn.Close()
+
+	terminalInput := os.Stdin
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		terminalInput, err = os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("open controlling terminal: %w", err)
+		}
+		defer terminalInput.Close()
+	}
+	fd := int(terminalInput.Fd())
+	var oldState *term.State
+	if term.IsTerminal(fd) {
+		oldState, err = term.MakeRaw(fd)
+		if err != nil {
+			return fmt.Errorf("enable raw terminal: %w", err)
+		}
+		defer term.Restore(fd, oldState)
+	}
+
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(interrupts)
+	errs := make(chan error, 2)
+	go websocketToWriter(conn, os.Stdout, errs)
+	go readerToWebsocket(conn, bufio.NewReader(terminalInput), errs)
+
+	select {
+	case sig := <-interrupts:
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, sig.String()), time.Now().Add(time.Second))
+		return nil
+	case err := <-errs:
+		if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) || errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+}
+
+func websocketToWriter(conn *websocket.Conn, dst io.Writer, errs chan<- error) {
+	for {
+		kind, data, err := conn.ReadMessage()
+		if err != nil {
+			errs <- err
+			return
+		}
+		if kind != websocket.BinaryMessage && kind != websocket.TextMessage {
+			continue
+		}
+		if _, err := dst.Write(data); err != nil {
+			errs <- fmt.Errorf("write terminal output: %w", err)
+			return
+		}
+	}
+}
+
+func readerToWebsocket(conn *websocket.Conn, src io.Reader, errs chan<- error) {
+	buffer := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buffer)
+		if n > 0 {
+			if writeErr := conn.WriteMessage(websocket.BinaryMessage, buffer[:n]); writeErr != nil {
+				errs <- fmt.Errorf("write WebSocket: %w", writeErr)
+				return
+			}
+		}
+		if err != nil {
+			errs <- err
+			return
+		}
+	}
+}
+
+func endpointID(path string) (string, error) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "endpoints" && parts[i+1] != "" {
+			return parts[i+1], nil
+		}
+	}
+	return "", errors.New("could not find endpoint ID in exec URL")
+}
+
+func copyHeaders(dst, src http.Header) {
+	for key, values := range src {
+		for _, value := range values {
+			dst.Add(key, value)
+		}
+	}
+}
+
+func responseError(action string, resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	message := strings.TrimSpace(string(body))
+	if message == "" {
+		return fmt.Errorf("%s: %s", action, resp.Status)
+	}
+	return fmt.Errorf("%s: %s: %s", action, resp.Status, message)
+}
