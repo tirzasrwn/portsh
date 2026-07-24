@@ -41,7 +41,7 @@ func run() error {
 	flag.DurationVar(&opts.timeout, "timeout", 30*time.Second, "HTTP and WebSocket connection timeout")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: portsh [options] [copied exec cURL command]")
-		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /docker/containers/<id>/exec.")
+		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /containers/<id>/exec.")
 		fmt.Fprintln(flag.CommandLine.Output(), "Do not copy the /api/websocket/exec request; portsh creates that connection.")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nOptions:")
 		flag.PrintDefaults()

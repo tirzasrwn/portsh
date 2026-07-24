@@ -28,6 +28,17 @@ func TestParseCurl(t *testing.T) {
 	}
 }
 
+func TestParseCurlAcceptsVersionedDockerAPI(t *testing.T) {
+	input := `curl 'https://portainer.test/api/endpoints/3/docker/v1.47/containers/abc/exec' -H 'content-type: application/json' -b 'session=secret' --data-raw '{"AttachStdin":true,"Cmd":["sh"]}'`
+	got, err := parseCurl(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.url.Path != "/api/endpoints/3/docker/v1.47/containers/abc/exec" {
+		t.Fatalf("unexpected path: %s", got.url.Path)
+	}
+}
+
 func TestParseCurlRejectsWrongURL(t *testing.T) {
 	_, err := parseCurl(`curl 'https://portainer.test/api/status' --data '{}'`)
 	if err == nil {

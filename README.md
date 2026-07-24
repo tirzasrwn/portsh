@@ -21,7 +21,7 @@ You must copy the **exec endpoint request**, not the WebSocket request or the co
 1. Open Portainer in your browser and navigate to the container console.
 2. Open the browser developer tools and select the **Network** tab.
 3. Start the console connection in Portainer.
-4. Find the `POST` request whose URL ends with `/docker/containers/<container-id>/exec`.
+4. Find the `POST` request whose URL ends with `/docker/containers/<container-id>/exec` or `/docker/v<api-version>/containers/<container-id>/exec`.
 5. Right-click that request and choose **Copy** → **Copy as cURL**.
 6. Pipe the copied cURL command into `portsh`:
 

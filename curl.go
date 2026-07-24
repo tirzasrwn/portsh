@@ -71,13 +71,28 @@ func parseCurl(input string) (curlRequest, error) {
 	if err != nil {
 		return curlRequest{}, fmt.Errorf("parse exec URL: %w", err)
 	}
-	if !strings.Contains(result.url.Path, "/docker/containers/") || !strings.HasSuffix(result.url.Path, "/exec") {
-		return curlRequest{}, errors.New("URL is not the Portainer exec endpoint; copy as cURL the POST request ending in /docker/containers/<container-id>/exec, not /api/websocket/exec")
+	if !isContainerExecPath(result.url.Path) {
+		return curlRequest{}, errors.New("URL is not the Portainer exec endpoint; copy as cURL the POST request ending in /containers/<container-id>/exec, not /api/websocket/exec")
 	}
 	if len(result.body) == 0 || !json.Valid(result.body) {
 		return curlRequest{}, errors.New("cURL request body must be valid JSON")
 	}
 	return result, nil
+}
+
+func isContainerExecPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i := 0; i < len(parts); i++ {
+		if parts[i] != "docker" {
+			continue
+		}
+		containers := i + 1
+		if containers < len(parts) && strings.HasPrefix(parts[containers], "v") {
+			containers++
+		}
+		return containers+2 < len(parts) && parts[containers] == "containers" && parts[containers+1] != "" && parts[containers+2] == "exec" && containers+3 == len(parts)
+	}
+	return false
 }
 
 func shellWords(input string) ([]string, error) {
