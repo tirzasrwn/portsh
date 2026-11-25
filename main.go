@@ -25,18 +25,24 @@ type options struct {
 	curlFile string
 	insecure bool
 	timeout  time.Duration
+	cmd      string
 }
 
 func main() {
-	if err := run(); err != nil {
+	code, err := run()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "portsh:", err)
-		os.Exit(1)
+		if code == 0 {
+			code = 1
+		}
 	}
+	os.Exit(code)
 }
 
-func run() error {
+func run() (int, error) {
 	var opts options
 	flag.StringVar(&opts.curlFile, "curl-file", "", "read the copied Portainer exec endpoint cURL command from a file")
+	flag.StringVar(&opts.cmd, "cmd", "", "run a command with /bin/sh -c instead of an interactive shell, and exit with its status")
 	flag.BoolVar(&opts.insecure, "insecure", false, "skip TLS certificate verification")
 	flag.DurationVar(&opts.timeout, "timeout", 30*time.Second, "HTTP and WebSocket connection timeout")
 	flag.Usage = func() {
@@ -50,21 +56,30 @@ func run() error {
 
 	raw, err := readCurlInput(opts.curlFile, flag.Args())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req, err := parseCurl(raw)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if req.insecure {
 		opts.insecure = true
 	}
+	if opts.cmd != "" {
+		req.body, err = rewriteExecBody(req.body, opts.cmd)
+		if err != nil {
+			return 0, err
+		}
+	}
 
 	execID, err := createExec(req, opts)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return attach(req, execID, opts)
+	if opts.cmd != "" {
+		return runCommand(req, execID, opts)
+	}
+	return 0, attach(req, execID, opts)
 }
 
 func readCurlInput(path string, args []string) (string, error) {
@@ -120,10 +135,10 @@ func createExec(c curlRequest, opts options) (string, error) {
 	return result.ID, nil
 }
 
-func attach(c curlRequest, execID string, opts options) error {
+func dialExec(c curlRequest, execID string, opts options) (*websocket.Conn, error) {
 	endpointID, err := endpointID(c.url.Path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	wsURL := &url.URL{Scheme: "wss", Host: c.url.Host, Path: "/api/websocket/exec"}
 	if c.url.Scheme == "http" {
@@ -147,9 +162,17 @@ func attach(c curlRequest, execID string, opts options) error {
 	conn, resp, err := dialer.Dial(wsURL.String(), headers)
 	if err != nil {
 		if resp != nil {
-			return responseError("connect WebSocket", resp)
+			return nil, responseError("connect WebSocket", resp)
 		}
-		return fmt.Errorf("connect WebSocket: %w", err)
+		return nil, fmt.Errorf("connect WebSocket: %w", err)
+	}
+	return conn, nil
+}
+
+func attach(c curlRequest, execID string, opts options) error {
+	conn, err := dialExec(c, execID, opts)
+	if err != nil {
+		return err
 	}
 	defer conn.Close()
 
@@ -183,11 +206,21 @@ func attach(c curlRequest, execID string, opts options) error {
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, sig.String()), time.Now().Add(time.Second))
 		return nil
 	case err := <-errs:
-		if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) || errors.Is(err, io.EOF) {
+		if isSessionEnd(err) {
 			return nil
 		}
 		return err
 	}
+}
+
+// isSessionEnd treats a normal shell exit as success. Portainer drops the WebSocket
+// TCP connection without a close handshake when the exec session ends, which the
+// client reports as close 1006.
+func isSessionEnd(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseAbnormalClosure)
 }
 
 func websocketToWriter(conn *websocket.Conn, dst io.Writer, errs chan<- error) {

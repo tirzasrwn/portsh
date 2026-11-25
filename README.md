@@ -22,7 +22,7 @@ You must copy the **exec endpoint request**, not the WebSocket request or the co
 2. Open the browser developer tools and select the **Network** tab.
 3. Start the console connection in Portainer.
 4. Find the `POST` request whose URL ends with `/docker/containers/<container-id>/exec` or `/docker/v<api-version>/containers/<container-id>/exec`.
-5. Right-click that request and choose **Copy** → **Copy as cURL**.
+5. Right-click that request and choose **Copy** -> **Copy as cURL**.
 6. Pipe the copied cURL command into `portsh`:
 
 ```sh
@@ -36,6 +36,14 @@ Alternatively, save the copied exec endpoint cURL command to a file:
 ```sh
 ./portsh --curl-file request.curl
 ```
+
+To run a single command instead of opening an interactive shell:
+
+```sh
+./portsh --curl-file request.curl --cmd "ls -la /app"
+```
+
+`--cmd` wraps the value in `/bin/sh -c`, prints the output, and exits with the command's exit status, so it works in scripts and CI. The output has stderr merged into stdout: Portainer's exec WebSocket drops the separate stderr stream.
 
 A cURL command may also be passed as an argument. Run `./portsh -h` to see all options.
 

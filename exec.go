@@ -1,0 +1,85 @@
+package main
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+)
+
+// rewriteExecBody swaps the exec request body for a non-interactive shell command.
+func rewriteExecBody(raw []byte, command string) ([]byte, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return nil, errors.New("command is empty")
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, fmt.Errorf("decode exec body: %w", err)
+	}
+	body["Cmd"] = []string{"/bin/sh", "-c", command}
+	// TTY merges stderr into stdout; Portainer's exec websocket drops stderr on non-TTY streams.
+	body["Tty"] = true
+	body["AttachStdin"] = false
+	body["AttachStdout"] = true
+	body["AttachStderr"] = true
+	return json.Marshal(body)
+}
+
+func execURL(c curlRequest, execID string) *url.URL {
+	u := *c.url
+	path := strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), "/exec")
+	if i := strings.LastIndex(path, "/containers/"); i >= 0 {
+		path = path[:i]
+	}
+	u.Path = path + "/exec/" + execID + "/json"
+	return &u
+}
+
+func inspectExitCode(c curlRequest, execID string, opts options) (int, error) {
+	u := execURL(c, execID)
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return 0, fmt.Errorf("create inspect request: %w", err)
+	}
+	copyHeaders(req.Header, c.headers)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.insecure}}, Timeout: opts.timeout}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("inspect exec: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, responseError("inspect exec", resp)
+	}
+	var result struct {
+		ExitCode int
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return 0, fmt.Errorf("decode inspect response: %w", err)
+	}
+	return result.ExitCode, nil
+}
+
+func runCommand(c curlRequest, execID string, opts options) (int, error) {
+	conn, err := dialExec(c, execID, opts)
+	if err != nil {
+		return 0, err
+	}
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			conn.Close()
+			break
+		}
+		if _, err := os.Stdout.Write(data); err != nil {
+			conn.Close()
+			return 0, fmt.Errorf("write command output: %w", err)
+		}
+	}
+	return inspectExitCode(c, execID, opts)
+}
