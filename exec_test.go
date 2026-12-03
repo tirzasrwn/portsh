@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,6 +101,44 @@ func TestStreamCommandAbruptCloseErrors(t *testing.T) {
 	defer conn.Close()
 	if err := streamCommand(conn, io.Discard); err == nil {
 		t.Fatal("streamCommand returned nil for an abrupt close")
+	}
+}
+
+func TestRunCommandAbruptCloseReturnsError(t *testing.T) {
+	var inspectHit atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/websocket/exec":
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			conn.WriteMessage(websocket.TextMessage, []byte("partial"))
+			conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "boom"))
+		case "/api/endpoints/2/docker/exec/exec1/json":
+			inspectHit.Store(true)
+			io.WriteString(w, `{"ExitCode":7}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/api/endpoints/2/docker/containers/abc/exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := curlRequest{url: u, headers: http.Header{}}
+	code, err := runCommand(c, "exec1", options{timeout: 5 * time.Second})
+	if err == nil {
+		t.Fatal("runCommand returned nil for an abrupt close")
+	}
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if inspectHit.Load() {
+		t.Fatal("inspect endpoint was hit after an abrupt close")
 	}
 }
 
