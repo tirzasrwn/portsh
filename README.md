@@ -42,15 +42,18 @@ Alternatively, save the copied exec endpoint cURL command to a file:
 `portsh` reads the same `./curls/<service>.curl` store as `portlog`:
 
 ```sh
-portsh api-exec                    # runs curls/api-exec.curl
-portsh --service api-exec          # same, explicit
+portsh api                         # runs curls/api.curl
+portsh --service api               # same, explicit
 portsh ui                          # opens `portlog ui` on the same store
 ```
 
-Name exec curls with an `-exec` suffix (`api` for logs, `api-exec` for exec) so
-one container's two curls do not collide. `portsh ui` delegates to `portlog ui`,
-so the editor lives in one place and both tools see the same files. `curls/`
-holds live credentials; keep it gitignored.
+One curl per container is enough. A stored logs curl (`GET .../logs?tail=...`)
+becomes the exec request automatically: the path is switched to `/exec`, the
+logs query string is dropped, and a default interactive body is supplied
+(`--cmd` then rewrites it). A stored exec curl is used as-is. An `-exec` suffix
+is optional, not required. `portsh ui` delegates to `portlog ui`, so the editor
+lives in one place and both tools see the same files. `curls/` holds live
+credentials; keep it gitignored.
 
 To run a single command instead of opening an interactive shell:
 
