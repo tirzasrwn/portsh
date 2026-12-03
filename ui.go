@@ -49,62 +49,144 @@ func containerSegment(curlText string) string {
 	return strings.TrimPrefix(req.url.Path[loc[0]:loc[1]], "/containers/")
 }
 
-// rewriteContainer swaps the container id in the curl's URL path. It replaces
-// the URL shell word, not the path text, so a header or cookie that repeats the
-// URL or path is left alone and a percent-encoded URL still matches.
+// rewriteContainer swaps the container id in the curl's URL. It targets the
+// exact word parseCurl chose as the URL (last URL wins, flag operands skipped)
+// and replaces only the container segment inside that raw word, so quoting,
+// continuations, shell escapes and non-canonical text stay intact.
 func rewriteContainer(curlText, id string) (string, error) {
 	req, err := parseCurl(curlText)
 	if err != nil {
 		return "", err
 	}
-	loc := containerPath.FindStringIndex(req.url.Path)
-	if loc == nil {
+	if containerPath.FindStringIndex(req.url.Path) == nil {
 		return "", errors.New("curl has no container in its path")
 	}
-	u := *req.url
-	u.Path = req.url.Path[:loc[0]] + "/containers/" + id + req.url.Path[loc[1]:]
-	u.RawPath = ""
-	out, ok := replaceShellWord(curlText, req.url.String(), u.String())
+	words, err := shellWords(curlText)
+	if err != nil {
+		return "", err
+	}
+	spans, err := shellTokenSpans(curlText)
+	if err != nil {
+		return "", err
+	}
+	if len(words) != len(spans) {
+		return "", errors.New("cannot locate the URL in the curl")
+	}
+	idx := urlTokenIndex(words)
+	if idx < 0 {
+		return "", errors.New("cannot locate the URL in the curl")
+	}
+	span := spans[idx]
+	raw := curlText[span.start:span.end]
+	replaced, ok := replaceRawContainer(raw, id)
 	if !ok {
 		return "", errors.New("cannot locate the URL in the curl")
 	}
-	return out, nil
+	return curlText[:span.start] + replaced + curlText[span.end:], nil
 }
 
-// replaceShellWord swaps the first occurrence of old that is a whole shell
-// word, so old appearing inside a header value does not match.
-func replaceShellWord(text, old, new string) (string, bool) {
-	for i := 0; ; {
-		j := strings.Index(text[i:], old)
-		if j < 0 {
-			return "", false
+// urlTokenIndex mirrors parseCurl's flag consumption and returns the index of
+// the word parseCurl keeps as the URL (the last one), or -1. Keep the flag list
+// in sync with parseCurl in curl.go.
+func urlTokenIndex(words []string) int {
+	url := -1
+	for i := 0; i < len(words); i++ {
+		switch words[i] {
+		case "-H", "--header", "-b", "--cookie", "--data", "--data-raw", "--data-binary", "-d",
+			"-X", "--request", "-A", "--user-agent", "-e", "--referer":
+			i++ // operand, consumed exactly like parseCurl
+		default:
+			if strings.HasPrefix(words[i], "http://") || strings.HasPrefix(words[i], "https://") {
+				url = i
+			}
 		}
-		j += i
-		end := j + len(old)
-		if isShellWord(text, j, end) {
-			return text[:j] + new + text[end:], true
-		}
-		i = j + 1
 	}
+	return url
 }
 
-// isShellWord reports whether text[at:end] is a word on its own: the space
-// delimited token around it unquotes to exactly that text.
-func isShellWord(text string, at, end int) bool {
-	start := at
-	for start > 0 && !isShellSpace(text[start-1]) {
-		start--
+// replaceRawContainer swaps the segment after the first "/containers/" inside
+// one raw URL word. The rest of the word is copied untouched.
+func replaceRawContainer(raw, id string) (string, bool) {
+	const marker = "/containers/"
+	i := strings.Index(raw, marker)
+	if i < 0 {
+		return "", false
 	}
-	stop := end
-	for stop < len(text) && !isShellSpace(text[stop]) {
-		stop++
+	start := i + len(marker)
+	end := strings.IndexAny(raw[start:], "/?#")
+	if end < 0 {
+		return "", false
 	}
-	w := text[start:stop]
-	if len(w) >= 2 && (w[0] == '\'' || w[0] == '"') && w[len(w)-1] == w[0] {
-		w = w[1 : len(w)-1]
+	end += start
+	if end == start {
+		return "", false
 	}
-	w = strings.TrimSuffix(w, `\`) // unquoted word before a line continuation
-	return w == text[at:end]
+	return raw[:start] + id + raw[end:], true
+}
+
+// shellSpan is the byte range of one shell word in the raw curl text.
+type shellSpan struct {
+	start, end int
+}
+
+// shellTokenSpans returns the byte range of every word, using the same quoting
+// and escaping rules as shellWords so the indices line up.
+func shellTokenSpans(input string) ([]shellSpan, error) {
+	var spans []shellSpan
+	start := -1
+	quote := byte(0)
+	escaped := false
+	begin := func(i int) {
+		if start < 0 {
+			start = i
+		}
+	}
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			if c == '"' {
+				quote = 0
+			} else if c == '\\' {
+				escaped = true
+			}
+			continue
+		}
+		switch {
+		case c == '\\':
+			begin(i)
+			escaped = true
+		case c == '\'' || c == '"':
+			begin(i)
+			quote = c
+		case isShellSpace(c):
+			if start >= 0 {
+				spans = append(spans, shellSpan{start, i})
+				start = -1
+			}
+		default:
+			begin(i)
+		}
+	}
+	if escaped {
+		return nil, errors.New("unfinished escape sequence")
+	}
+	if quote != 0 {
+		return nil, errors.New("unterminated quote")
+	}
+	if start >= 0 {
+		spans = append(spans, shellSpan{start, len(input)})
+	}
+	return spans, nil
 }
 
 func isShellSpace(b byte) bool {
@@ -257,9 +339,11 @@ func (s *uiServer) handleSave(w http.ResponseWriter, r *http.Request) {
 	text := r.PostFormValue("curl")
 	container := strings.TrimSpace(r.PostFormValue("container"))
 
-	s.mu.Lock()
-	status, err := s.save(name, original, text, container)
-	s.mu.Unlock()
+	status, err := func() (int, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.save(name, original, text, container)
+	}()
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
@@ -308,9 +392,11 @@ func (s *uiServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid service name", http.StatusBadRequest)
 		return
 	}
-	s.mu.Lock()
-	err := deleteService(s.dir, name)
-	s.mu.Unlock()
+	err := func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return deleteService(s.dir, name)
+	}()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -325,13 +411,18 @@ func (s *uiServer) handleGitignore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.mu.Lock()
-	st, ok := gitStoreStatus(s.dir)
-	var err error
-	if ok {
-		err = appendGitignore(st.TopLevel, st.RelPath)
-	}
-	s.mu.Unlock()
+	var st gitStore
+	var ok bool
+	err := func() error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var err error
+		st, ok = gitStoreStatus(s.dir)
+		if ok {
+			err = appendGitignore(st.TopLevel, st.RelPath)
+		}
+		return err
+	}()
 	if !ok {
 		http.Error(w, "not inside a git repository", http.StatusBadRequest)
 		return
@@ -450,7 +541,11 @@ func (s *uiServer) run(addr string, openBrowser bool) error {
 	url := "http://" + ln.Addr().String() + "/?t=" + s.token
 	fmt.Fprintln(os.Stderr, url)
 	if openBrowser {
-		go openInBrowser(url)
+		go func() {
+			if err := openInBrowser(url); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}()
 	}
 	return http.Serve(ln, s.handler())
 }
