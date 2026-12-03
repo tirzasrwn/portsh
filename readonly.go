@@ -56,6 +56,11 @@ func readOnlyError(cmd string) error {
 	if err != nil {
 		return fmt.Errorf("read-only mode: %v", err)
 	}
+	for _, w := range words {
+		if w != "|" && strings.HasPrefix(w, "|") {
+			return errors.New("read-only mode: chained pipes are not allowed")
+		}
+	}
 	var segment []string
 	segments := [][]string{}
 	for _, w := range words {
@@ -177,6 +182,9 @@ func readOnlyArgs(bin string, args []string) error {
 		}
 	case "awk":
 		for _, a := range args {
+			if awkSystem.MatchString(a) || strings.Contains(a, "|getline") {
+				return errors.New("read-only mode: interpreter escape is not allowed")
+			}
 			if (shortFlag(a) && strings.Contains(a, "f")) || abbrevLong(a, "--file") {
 				return errors.New("read-only mode: awk -f loads a script this gate cannot read")
 			}

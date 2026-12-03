@@ -32,6 +32,7 @@ func TestReadOnlyCheck(t *testing.T) {
 		"systemctl status app-service",
 		"docker logs --tail 20 app",
 		"grep -n 'log level' /app/conf",
+		"grep 'a|b' /app/conf",
 		"awk '{print $1}' /app/f",
 		"awk -F: '{print $1}' /etc/passwd",
 		"ls -lh /var/log 2>/dev/null",
@@ -111,6 +112,10 @@ func TestReadOnlyCheck(t *testing.T) {
 		"awk --file=/app/x.awk /app/f",
 		"awk --fil=/app/x.awk /app/f",
 		"awk 'BEGIN{system (\"id\")}'",
+		"ls || rm -rf /tmp/x",
+		"ls |rm -rf /tmp/x",
+		"ls ||rm -rf /tmp/x",
+		"awk 'BEGIN{sys'\"tem\"'(\"id\")}'",
 		"",
 	}
 	for _, cmd := range denied {
