@@ -9,7 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 var (
@@ -37,6 +40,7 @@ func TestRewriteContainer(t *testing.T) {
 	for _, tc := range []struct{ name, curl string }{
 		{"exec", execCurlText},
 		{"logs", logsCurlText},
+		{"continuation", "curl https://p.local/api/endpoints/1/docker/containers/" + idA + "/logs \\\n  -b 'c=1'"},
 	} {
 		got, err := rewriteContainer(tc.curl, idB)
 		if err != nil {
@@ -52,6 +56,46 @@ func TestRewriteContainer(t *testing.T) {
 
 	if _, err := rewriteContainer(`curl https://x.local/`, idB); err == nil {
 		t.Error("rewriteContainer without a container segment = nil, want error")
+	}
+}
+
+// TestRewriteContainerKeepsHeaderPathUntouched pins the URL-word rewrite: a
+// header that repeats the container path must not be mistaken for the URL.
+func TestRewriteContainerKeepsHeaderPathUntouched(t *testing.T) {
+	path := "/api/endpoints/1/docker/containers/" + idA + "/exec"
+	curlText := `curl -H 'Referer: https://p.local` + path + `' 'https://p.local` + path + `' -b 'c=1' --data '{"AttachStdout":true}'`
+
+	got, err := rewriteContainer(curlText, idB)
+	if err != nil {
+		t.Fatalf("rewriteContainer: %v", err)
+	}
+	if !strings.Contains(got, "Referer: https://p.local"+path) {
+		t.Errorf("referer header was rewritten: %s", got)
+	}
+	if !strings.Contains(got, "'https://p.local/api/endpoints/1/docker/containers/"+idB+"/exec'") {
+		t.Errorf("URL was not rewritten: %s", got)
+	}
+}
+
+// TestRewriteContainerPercentEncodedPath pins the decoded-path vs encoded-text
+// mismatch: the stored curl holds the escaped form, url.Path the decoded one.
+func TestRewriteContainerPercentEncodedPath(t *testing.T) {
+	u := &url.URL{
+		Scheme: "https",
+		Host:   "p.local",
+		Path:   "/api/endpoints/1/docker/containers/abc def/exec",
+	}
+	curlText := `curl 'https://p.local` + u.EscapedPath() + `' -b 'c=1' --data '{"AttachStdout":true}'`
+
+	got, err := rewriteContainer(curlText, idB)
+	if err != nil {
+		t.Fatalf("rewriteContainer: %v", err)
+	}
+	if !strings.Contains(got, idB) {
+		t.Errorf("rewrite did not swap the container: %s", got)
+	}
+	if _, err := parseCurl(got); err != nil {
+		t.Errorf("rewritten curl does not parse: %v", err)
 	}
 }
 
@@ -241,6 +285,7 @@ func TestNormalizeUIAddr(t *testing.T) {
 		"":               "127.0.0.1:0",
 		"8080":           "127.0.0.1:8080",
 		"localhost:9":    "localhost:9",
+		"127.0.0.1:0":    "127.0.0.1:0",
 		"127.0.0.1:9":    "127.0.0.1:9",
 		"127.5.6.7:1234": "127.5.6.7:1234",
 	}
@@ -254,7 +299,7 @@ func TestNormalizeUIAddr(t *testing.T) {
 			t.Errorf("normalizeUIAddr(%q) = %q, want %q", in, got, want)
 		}
 	}
-	for _, bad := range []string{"8.8.8.8:80", "example.com:80", "127.0.0.1:x", "::1"} {
+	for _, bad := range []string{"8.8.8.8:80", "example.com:80", "127.0.0.1:x", "::1", "127.0.0.1:99999", "127.0.0.1:65536"} {
 		if _, err := normalizeUIAddr(bad); err == nil {
 			t.Errorf("normalizeUIAddr(%q) = nil error, want error", bad)
 		}
@@ -294,5 +339,86 @@ func TestHandleDeleteAndGitignore(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "curls/") {
 		t.Errorf(".gitignore missing curls/: %s", data)
+	}
+}
+
+func TestRequireTokenRejectsWrongToken(t *testing.T) {
+	s, _ := newTestUI(t)
+	if resp, _ := uiGet(t, s, "/?t=deadbeef"); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("wrong token status = %d, want 401", resp.StatusCode)
+	}
+}
+
+// TestHandleSaveSerializesConcurrentCreates pins the mutex around the
+// check-then-write: exactly one concurrent create may win, the rest get 409.
+func TestHandleSaveSerializesConcurrentCreates(t *testing.T) {
+	s, dir := newTestUI(t)
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+
+	const n = 8
+	var created atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			form := url.Values{"name": {"api"}, "curl": {execCurlText}}
+			resp, err := noRedirect.PostForm(ts.URL+"/save?t="+s.token, form)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusSeeOther {
+				created.Add(1)
+			} else if resp.StatusCode != http.StatusConflict {
+				t.Errorf("status = %d, want 303 or 409", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := created.Load(); got != 1 {
+		t.Errorf("%d concurrent creates succeeded, want 1", got)
+	}
+	got, err := readService(dir, "api")
+	if err != nil || !strings.Contains(got, idA) {
+		t.Errorf("stored curl damaged: %q, %v", got, err)
+	}
+}
+
+func TestOpenInBrowserRunsOpenerAndReportsMissing(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "opened")
+	bin := filepath.Join(dir, "xdg-open")
+	script := "#!/bin/sh\nprintf '%s' \"$1\" > " + marker + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	const target = "http://127.0.0.1:1/?t=x"
+	if err := openInBrowser(target); err != nil {
+		t.Fatalf("openInBrowser: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, err := os.ReadFile(marker)
+		if err == nil {
+			if string(b) != target {
+				t.Errorf("opener got %q, want %q", b, target)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("opener never ran")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	if err := openInBrowser(target); err == nil {
+		t.Error("openInBrowser with no opener = nil, want error")
 	}
 }
