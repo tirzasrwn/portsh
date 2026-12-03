@@ -130,11 +130,13 @@ type shellSpan struct {
 }
 
 // shellTokenSpans returns the byte range of every word, using the same quoting
-// and escaping rules as shellWords so the indices line up.
+// and escaping rules as shellWords (including ANSI-C $'...') so the indices
+// line up.
 func shellTokenSpans(input string) ([]shellSpan, error) {
 	var spans []shellSpan
 	start := -1
 	quote := byte(0)
+	ansi := false
 	escaped := false
 	begin := func(i int) {
 		if start < 0 {
@@ -145,6 +147,15 @@ func shellTokenSpans(input string) ([]shellSpan, error) {
 		c := input[i]
 		if escaped {
 			escaped = false
+			continue
+		}
+		if ansi {
+			switch c {
+			case '\\':
+				escaped = true
+			case '\'':
+				ansi = false
+			}
 			continue
 		}
 		if quote == '\'' {
@@ -162,6 +173,10 @@ func shellTokenSpans(input string) ([]shellSpan, error) {
 			continue
 		}
 		switch {
+		case c == '$' && i+1 < len(input) && input[i+1] == '\'':
+			begin(i)
+			ansi = true
+			i++ // the opening quote is part of the ANSI-C string
 		case c == '\\':
 			begin(i)
 			escaped = true
@@ -180,7 +195,7 @@ func shellTokenSpans(input string) ([]shellSpan, error) {
 	if escaped {
 		return nil, errors.New("unfinished escape sequence")
 	}
-	if quote != 0 {
+	if quote != 0 || ansi {
 		return nil, errors.New("unterminated quote")
 	}
 	if start >= 0 {
