@@ -3,8 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+// sedWriteExec matches a sed e/w/W command inside a script argument, the
+// classic way to execute or write while only reading a file.
+var sedWriteExec = regexp.MustCompile(`(^|[^[:alpha:]])[ewW]([[:space:]]|$)`)
 
 // read-only mode: default-deny allowlist of observation-only commands.
 var readOnlyBins = map[string]bool{
@@ -43,8 +48,22 @@ func readOnlyError(cmd string) error {
 	if strings.Contains(cmd, "system(") || strings.Contains(cmd, "|getline") {
 		return errors.New("read-only mode: interpreter escape is not allowed")
 	}
-	for _, segment := range strings.Split(cmd, "|") {
-		fields := strings.Fields(segment)
+	words, err := shellWords(cmd)
+	if err != nil {
+		return fmt.Errorf("read-only mode: %v", err)
+	}
+	var segment []string
+	segments := [][]string{}
+	for _, w := range words {
+		if w == "|" {
+			segments = append(segments, segment)
+			segment = nil
+			continue
+		}
+		segment = append(segment, w)
+	}
+	segments = append(segments, segment)
+	for _, fields := range segments {
 		if len(fields) == 0 {
 			return errors.New("read-only mode: empty pipe segment")
 		}
@@ -81,17 +100,20 @@ func readOnlyArgs(bin string, args []string) error {
 		}
 	case "sed":
 		for _, a := range args {
-			if a == "-i" || strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
+			if strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
 				return errors.New("read-only mode: sed in-place edit writes files")
 			}
-			if a == "w" || a == "W" {
-				return errors.New("read-only mode: sed w command writes files")
+			if a == "-f" || strings.HasPrefix(a, "--file") {
+				return errors.New("read-only mode: sed -f runs a script this gate cannot read")
+			}
+			if sedWriteExec.MatchString(a) {
+				return errors.New("read-only mode: sed e/w command runs or writes")
 			}
 		}
 	case "sort", "uniq":
 		for _, a := range args {
-			if a == "-o" || strings.HasPrefix(a, "--output") {
-				return fmt.Errorf("read-only mode: %s -o writes files", bin)
+			if a == "-o" || strings.HasPrefix(a, "--output") || strings.HasPrefix(a, "--compress-program") {
+				return fmt.Errorf("read-only mode: %s %s writes or executes", bin, a)
 			}
 		}
 	case "date":

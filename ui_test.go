@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -134,6 +134,9 @@ func TestHandleListRendersRowsAndCorruptFlag(t *testing.T) {
 	resp, body := uiGet(t, s, "/?t="+s.token)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if strings.Contains(body, "portlog") {
+		t.Error("page still brands itself portlog")
 	}
 	for _, want := range []string{"api", "bad", "unparseable"} {
 		if !strings.Contains(body, want) {
