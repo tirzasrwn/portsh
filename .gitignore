@@ -9,3 +9,4 @@ coverage.out
 
 # stored portainer curls (live credentials)
 curls/
+.superpowers/
