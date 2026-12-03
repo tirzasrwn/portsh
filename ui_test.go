@@ -99,6 +99,77 @@ func TestRewriteContainerPercentEncodedPath(t *testing.T) {
 	}
 }
 
+// TestRewriteContainerOperandForms pins that the raw URL operand is rewritten
+// in place, so quoting, shell escapes, continuations and non-canonical text
+// survive, and only the token parseCurl picked as the URL is touched.
+func TestRewriteContainerOperandForms(t *testing.T) {
+	base := "https://p.local/api/endpoints/1/docker/containers/" + idA
+	body := ` --data '{"AttachStdout":true}'`
+
+	t.Run("quoted then continuation backslash", func(t *testing.T) {
+		curlText := "curl '" + base + `/exec'\` + "\n  -b 'c=1'" + body
+		got, err := rewriteContainer(curlText, idB)
+		if err != nil {
+			t.Fatalf("rewriteContainer: %v", err)
+		}
+		want := "'https://p.local/api/endpoints/1/docker/containers/" + idB + "/exec'\\\n"
+		if !strings.Contains(got, want) {
+			t.Errorf("quoting/continuation changed: %q", got)
+		}
+	})
+
+	t.Run("escaped query mark", func(t *testing.T) {
+		curlText := `curl https://p.local/api/endpoints/1/docker/containers/` + idA + `/logs\?stdout=1`
+		got, err := rewriteContainer(curlText, idB)
+		if err != nil {
+			t.Fatalf("rewriteContainer: %v", err)
+		}
+		want := "containers/" + idB + `/logs\?stdout=1`
+		if !strings.Contains(got, want) {
+			t.Errorf("escape not preserved: %q", got)
+		}
+	})
+
+	t.Run("referer flag before URL", func(t *testing.T) {
+		curlText := `curl -e '` + base + `/exec' '` + base + `/exec' -b 'c=1'` + body
+		got, err := rewriteContainer(curlText, idB)
+		if err != nil {
+			t.Fatalf("rewriteContainer: %v", err)
+		}
+		if !strings.Contains(got, "-e '"+base+"/exec'") {
+			t.Errorf("referer flag value was rewritten: %q", got)
+		}
+		if !strings.Contains(got, "'https://p.local/api/endpoints/1/docker/containers/"+idB+"/exec'") {
+			t.Errorf("URL was not rewritten: %q", got)
+		}
+	})
+
+	t.Run("two URLs last wins", func(t *testing.T) {
+		curlText := `curl '` + base + `/logs' '` + base + `/exec'` + body
+		got, err := rewriteContainer(curlText, idB)
+		if err != nil {
+			t.Fatalf("rewriteContainer: %v", err)
+		}
+		if !strings.Contains(got, "'"+base+"/logs'") {
+			t.Errorf("first URL was rewritten: %q", got)
+		}
+		if !strings.Contains(got, "'https://p.local/api/endpoints/1/docker/containers/"+idB+"/exec'") {
+			t.Errorf("last URL was not rewritten: %q", got)
+		}
+	})
+
+	t.Run("raw UTF-8", func(t *testing.T) {
+		curlText := `curl 'https://p.local/api/endpoints/1/docker/containers/café/exec'` + body
+		got, err := rewriteContainer(curlText, idB)
+		if err != nil {
+			t.Fatalf("rewriteContainer: %v", err)
+		}
+		if !strings.Contains(got, "/containers/"+idB+"/exec") {
+			t.Errorf("container not rewritten: %q", got)
+		}
+	})
+}
+
 func TestValidContainerID(t *testing.T) {
 	if !validContainerID(idA) {
 		t.Error("validContainerID(64 hex) = false")
@@ -388,15 +459,106 @@ func TestHandleSaveSerializesConcurrentCreates(t *testing.T) {
 	}
 }
 
+func TestHandleDeleteSerializesConcurrentDeletes(t *testing.T) {
+	s, dir := newTestUI(t)
+	if err := writeService(dir, "api", execCurlText); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+
+	const n = 6
+	var deleted atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := noRedirect.PostForm(ts.URL+"/delete?t="+s.token, url.Values{"name": {"api"}})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			switch resp.StatusCode {
+			case http.StatusSeeOther:
+				deleted.Add(1)
+			case http.StatusInternalServerError:
+			default:
+				t.Errorf("delete status = %d, want 303 or 500", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := deleted.Load(); got != 1 {
+		t.Errorf("%d concurrent deletes succeeded, want 1", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "api.curl")); !os.IsNotExist(err) {
+		t.Error("file still exists after concurrent deletes")
+	}
+}
+
+func TestHandleGitignoreSerializesConcurrentAppends(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	runGit(t, root, "init", "-q")
+	const existing = "keepme\n"
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newUIServer(filepath.Join(root, "curls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.handler())
+	t.Cleanup(ts.Close)
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := noRedirect.PostForm(ts.URL+"/gitignore?t="+s.token, url.Values{})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusSeeOther {
+				t.Errorf("gitignore status = %d, want 303", resp.StatusCode)
+			}
+		}()
+	}
+	wg.Wait()
+
+	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), existing) {
+		t.Errorf("existing .gitignore content lost: %q", data)
+	}
+	if got := strings.Count(string(data), "curls/"); got != 1 {
+		t.Errorf("curls/ appears %d times, want 1: %q", got, data)
+	}
+}
+
 func TestOpenInBrowserRunsOpenerAndReportsMissing(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "opened")
 	bin := filepath.Join(dir, "xdg-open")
-	script := "#!/bin/sh\nprintf '%s' \"$1\" > " + marker + "\n"
+	// Plain redirection truncates first; the poll below waits for the content,
+	// not merely for the file, so the empty window is not a false positive.
+	script := "#!/bin/sh\nprintf '%s' \"$1\" > \"$PORT_UI_MARKER\"\n"
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv("PORT_UI_MARKER", marker)
 
 	const target = "http://127.0.0.1:1/?t=x"
 	if err := openInBrowser(target); err != nil {
@@ -405,14 +567,11 @@ func TestOpenInBrowserRunsOpenerAndReportsMissing(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		b, err := os.ReadFile(marker)
-		if err == nil {
-			if string(b) != target {
-				t.Errorf("opener got %q, want %q", b, target)
-			}
+		if err == nil && string(b) == target {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("opener never ran")
+			t.Fatalf("opener marker = %q, want %q", b, target)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -420,5 +579,20 @@ func TestOpenInBrowserRunsOpenerAndReportsMissing(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if err := openInBrowser(target); err == nil {
 		t.Error("openInBrowser with no opener = nil, want error")
+	}
+}
+
+// TestOpenInBrowserStartError pins that a found-but-unrunnable opener surfaces
+// the Start error instead of pretending the browser opened.
+func TestOpenInBrowserStartError(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "xdg-open")
+	// Executable bit set, but no shebang: LookPath finds it, execve fails.
+	if err := os.WriteFile(bin, []byte("not a script\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if err := openInBrowser("http://127.0.0.1:1/?t=x"); err == nil {
+		t.Error("openInBrowser with an unrunnable opener = nil, want Start error")
 	}
 }
