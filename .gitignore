@@ -9,4 +9,7 @@ coverage.out
 
 # stored portainer curls (live credentials)
 curls/
+# copied curl commands anywhere else
+/curl.txt
+*.curl
 .superpowers/

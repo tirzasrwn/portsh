@@ -47,6 +47,27 @@ func TestGitStoreStatusAndAppendGitignore(t *testing.T) {
 	}
 }
 
+func TestAppendGitignorePreservesMode(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".gitignore")
+	if err := os.WriteFile(path, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendGitignore(root, "curls"); err != nil {
+		t.Fatalf("appendGitignore: %v", err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o600 {
+		t.Errorf("mode = %o, want 600 (an existing .gitignore keeps its mode)", got)
+	}
+}
+
 func TestGitStoreStatusOutsideRepo(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

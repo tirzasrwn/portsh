@@ -51,7 +51,9 @@ One curl per container is enough. A stored logs curl (`GET .../logs?tail=...`)
 becomes the exec request automatically: the path is switched to `/exec`, the
 logs query string is dropped, and a default interactive body is supplied
 (`--cmd` then rewrites it). A stored exec curl is used as-is. An `-exec` suffix
-is optional, not required. `curls/` holds live credentials; keep it gitignored.
+is optional, not required. `curls/` holds live credentials and is
+gitignored: the repo also ignores `*.curl` and `/curl.txt`, so a copied request
+outside `curls/` cannot be committed by accident.
 
 `portsh ui` serves its own editor for the store — no other binary needed:
 
@@ -90,7 +92,10 @@ status/show/cat/list-/is-, and `docker`/`kubectl` only read verbs.
 Chaining (`; && || &`), redirection (`< >`), command substitution (backtick,
 `$( )`, `${ }`), `system(`/`|getline` and a bare interactive shell are refused;
 pipes are fine when every segment is allowlisted, and `2>/dev/null` / `2>&1`
-are stripped before the check.
+are stripped before the check. `sed` rejects in-place editing in any short-flag
+cluster (`-i`, `-ni`), `sort` rejects `-oFILE`, `hostname` rejects `-Ffile`,
+`awk` rejects output pipes and `@load`/`@include`, and `xxd` rejects `-r` and an
+output-file argument.
 
 ```sh
 ./portsh --curl-file request.curl --cmd "rm -rf /app"   # exit 3, blocked
@@ -103,7 +108,7 @@ A cURL command may also be passed as an argument. Run `./portsh -h` to see all o
 
 The CLI extracts the Portainer URL, cookies, CSRF token, request body, endpoint ID, and TLS setting. It creates the Docker exec instance and attaches the local terminal to its WebSocket connection.
 
-Do not commit copied cURL requests: they can contain active credentials. Use `--insecure` only with Portainer installations whose TLS certificate you trust through another mechanism.
+Do not commit copied cURL requests: they can contain active credentials. Use `--insecure` only with Portainer installations whose TLS certificate you trust through another mechanism. A stored curl that carries `-k` still disables verification, but `portsh` prints a warning when you did not pass `--insecure` yourself.
 
 ## Test
 
