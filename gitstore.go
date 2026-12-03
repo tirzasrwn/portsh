@@ -1,0 +1,81 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+type gitStore struct {
+	TopLevel string
+	RelPath  string
+	Ignored  bool
+}
+
+// gitStoreStatus reports whether dir is ignored by git. ok is false when git is
+// missing, dir is outside a repo, or git errors.
+func gitStoreStatus(dir string) (gitStore, bool) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return gitStore{}, false
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		return gitStore{}, false
+	}
+	// The store may not exist yet; run git from the nearest existing ancestor.
+	runDir := abs
+	for {
+		if fi, err := os.Stat(runDir); err == nil && fi.IsDir() {
+			break
+		}
+		parent := filepath.Dir(runDir)
+		if parent == runDir {
+			return gitStore{}, false
+		}
+		runDir = parent
+	}
+	out, err := exec.Command("git", "-C", runDir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return gitStore{}, false
+	}
+	top := strings.TrimSpace(string(out))
+	rel, err := filepath.Rel(top, abs)
+	if err != nil {
+		return gitStore{}, false
+	}
+	st := gitStore{TopLevel: top, RelPath: rel}
+	err = exec.Command("git", "-C", top, "check-ignore", "-q", "--no-index", "--", rel+"/").Run()
+	if err == nil {
+		st.Ignored = true
+		return st, true
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return st, true
+	}
+	return gitStore{}, false
+}
+
+// appendGitignore adds relPath + "/" to the repo's top-level .gitignore once.
+func appendGitignore(topLevel, relPath string) error {
+	line := filepath.ToSlash(relPath) + "/"
+	path := filepath.Join(topLevel, ".gitignore")
+	content := ""
+	if b, err := os.ReadFile(path); err == nil {
+		content = string(b)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for _, l := range strings.Split(content, "\n") {
+		if strings.TrimSpace(l) == line {
+			return nil
+		}
+	}
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		content += "\n"
+	}
+	content += line + "\n"
+	return os.WriteFile(path, []byte(content), 0o644)
+}
