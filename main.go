@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -348,12 +347,5 @@ func execPortlogUI(args []string) error {
 
 // resolveService reads ./curls/<name>.curl for a stored curl.
 func resolveService(dir, name string) (string, error) {
-	if !serviceNameRE.MatchString(name) {
-		return "", fmt.Errorf("invalid service name %q", name)
-	}
-	data, err := os.ReadFile(filepath.Join(dir, name+".curl"))
-	if err != nil {
-		return "", fmt.Errorf("no stored curl for %q: %w", name, err)
-	}
-	return string(data), nil
+	return readService(dir, name)
 }
