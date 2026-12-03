@@ -1,0 +1,213 @@
+{{define "page"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>portlog — stored curls</title>
+<style>
+  /* Catppuccin Latte: https://catppuccin.com/palette/ */
+  :root {
+    --rosewater: #dc8a78; --flamingo: #dd7878; --pink: #ea76cb;
+    --mauve: #8839ef; --red: #d20f39; --maroon: #e64553;
+    --peach: #fe640b; --yellow: #df8e1d; --green: #40a02b;
+    --teal: #179299; --sky: #04a5e5; --blue: #1e66f5; --lavender: #7287fd;
+    --text: #4c4f69; --subtext1: #5c5f77; --subtext0: #6c6f85;
+    --overlay2: #7c7f93; --overlay1: #8c8fa1; --overlay0: #9ca0b0;
+    --surface2: #acb0be; --surface1: #bcc0cc; --surface0: #ccd0da;
+    --base: #eff1f5; --mantle: #e6e9ef; --crust: #dce0e8;
+
+    --canvas: var(--base);
+    --surface: var(--mantle);
+    --bone: var(--crust);
+    --ink: var(--text);
+    --muted: var(--subtext0);
+    --line: var(--surface0);
+    --red-bg: rgba(210, 15, 57, .10); --red-fg: var(--red);
+    --yellow-fg: var(--yellow);
+    --sans: "SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
+    --serif: "Iowan Old Style", "Palatino Linotype", "Georgia", serif;
+    --mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 17px; }
+  body {
+    margin: 0; background: var(--canvas); color: var(--ink);
+    font-family: var(--sans); font-size: 1rem; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { width: 100%; max-width: none; margin: 0; padding: 1.25rem 1rem 3rem; }
+  .head { display: flex; align-items: baseline; gap: .8rem; flex-wrap: wrap; margin: 0 0 1.1rem; }
+  .kicker {
+    font-family: var(--mono); font-size: .72rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--muted); margin: 0;
+  }
+  h1 {
+    font-family: var(--serif); font-weight: 400; font-size: 1.4rem;
+    letter-spacing: -.02em; line-height: 1.1; margin: 0;
+  }
+  .storepath { font-family: var(--mono); font-size: .76rem; color: var(--muted);
+    margin: -.55rem 0 1rem; word-break: break-all; }
+  .cred {
+    display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+    font-size: .82rem; color: var(--subtext1); margin: 0 0 1rem;
+  }
+  .cred .ico { color: var(--yellow-fg); display: inline-flex; }
+  .cred code { font-family: var(--mono); font-size: .95em; background: var(--bone);
+    border: 1px solid var(--line); border-radius: 4px; padding: .05em .3em; }
+  .cred form { margin: 0; }
+  .linkbtn {
+    font: inherit; font-size: .8rem; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 4px; padding: .15rem .45rem;
+    cursor: pointer; transition: background .15s ease;
+  }
+  .linkbtn:hover { background: var(--surface0); }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  thead th {
+    position: sticky; top: 0; z-index: 1; background: var(--mantle);
+    text-align: left; font-family: var(--mono); font-size: .7rem;
+    letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+    font-weight: 600; padding: .4rem .45rem; border-bottom: 1px solid var(--line);
+  }
+  th.c-name, td.c-name { width: 13rem; }
+  th.c-target, td.c-target { width: 10rem; }
+  th.c-upd, td.c-upd { width: 6.5rem; }
+  th.c-act, td.c-act { width: 5.5rem; }
+  tbody tr:hover td { background: var(--mantle); }
+  td { padding: .3rem .2rem; border-bottom: 1px solid var(--line); vertical-align: middle; overflow: hidden; }
+  .cell-name, .cell-curl {
+    display: block; width: 100%; font-family: var(--mono); font-size: .84rem;
+    color: var(--ink); background: transparent; border: 1px solid transparent;
+    border-radius: 4px; padding: .28rem .35rem; outline: none;
+    transition: border-color .12s ease, background .12s ease;
+  }
+  .cell-name { font-weight: 600; }
+  .cell-name:hover, .cell-curl:hover { border-color: var(--line); }
+  .cell-name:focus, .cell-curl:focus { border-color: var(--mauve); background: var(--base); }
+  .cell-curl {
+    height: 2.4rem; resize: none; overflow-x: auto; overflow-y: hidden;
+    white-space: pre; line-height: 1.35; color: var(--subtext1);
+    scrollbar-width: none;
+  }
+  .cell-curl::-webkit-scrollbar { display: none; }
+  .cell-cid { display: block; width: 100%; font-family: var(--mono); font-size: .78rem;
+    color: var(--muted); background: transparent; border: 1px solid transparent;
+    border-radius: 4px; padding: .28rem .35rem; outline: none;
+    transition: border-color .12s ease, background .12s ease; }
+  .cell-cid:hover { border-color: var(--line); }
+  .cell-cid:focus { border-color: var(--mauve); background: var(--base); color: var(--ink); }
+  .target { display: block; font-family: var(--mono); font-size: .78rem; color: var(--muted);
+    padding: 0 .45rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    display: inline-block; border-radius: 9999px; font-size: .66rem;
+    letter-spacing: .05em; text-transform: uppercase; padding: .12em .5em;
+    background: var(--red-bg); color: var(--red-fg); font-weight: 600;
+  }
+  td.c-act { padding: .2rem .3rem; }
+  .acts { display: flex; gap: .25rem; justify-content: flex-end; }
+  .iconbtn {
+    width: 1.9rem; height: 1.9rem; display: inline-flex; align-items: center;
+    justify-content: center; background: transparent; border: 1px solid var(--line);
+    border-radius: 4px; color: var(--subtext1); cursor: pointer;
+    transition: background .15s ease, transform .1s ease, color .15s ease;
+  }
+  .iconbtn:hover { background: var(--surface0); }
+  .iconbtn:active { transform: scale(.96); }
+  .iconbtn.save { background: var(--mauve); color: var(--base); border-color: var(--mauve); }
+  .iconbtn.save:hover { filter: brightness(.94); }
+  .iconbtn.del { color: var(--red-fg); border-color: rgba(210, 15, 57, .25); }
+  .iconbtn.del:hover { background: var(--red-bg); }
+  .empty { color: var(--muted); font-size: .9rem; padding: 1.4rem .45rem; }
+  tfoot td { border-bottom: 0; border-top: 1px solid var(--line); padding: .45rem .2rem; }
+  .addform { display: flex; }
+  .foot-note { font-family: var(--mono); font-size: .72rem; color: var(--muted);
+    margin: 1rem 0 0; line-height: 1.8; }
+  .foot-note kbd { font-family: var(--mono); font-size: .95em; border: 1px solid var(--line);
+    border-radius: 3px; background: var(--crust); padding: .05em .3em; }
+</style>
+</head>
+<body>
+<main class="shell">
+  <div class="head">
+    <p class="kicker">portsh</p>
+    <h1>Stored curls</h1>
+  </div>
+  <p class="storepath" title="Directory the editor reads and writes">{{.StorePath}}</p>
+
+  <p class="cred">
+    <span class="ico" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 10-4-1.7-7-5.6-7-10V6l7-3z"/><path d="M12 9v4"/><path d="M12 16.5h.01"/></svg>
+    </span>
+    <span>Live credentials on this page.</span>
+    {{if .GitWarn}}
+    <span>This repo does not ignore <code>{{.GitRelPath}}</code>.</span>
+    <form method="post" action="/gitignore?t={{.Token}}">
+      <button class="linkbtn" type="submit">Add to .gitignore</button>
+    </form>
+    {{end}}
+  </p>
+
+  <table>
+    <thead>
+      <tr>
+        <th class="c-name">service</th>
+        <th class="c-target">container</th>
+        <th class="c-upd">updated</th>
+        <th>curl</th>
+        <th class="c-act" aria-label="actions"></th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Rows}}
+      <tr>
+        <td class="c-name">
+          <form id="f-{{.Name}}" method="post" action="/save?t={{$.Token}}"><input type="hidden" name="original" value="{{.Name}}"></form>
+          <input class="cell-name" form="f-{{.Name}}" type="text" name="name" value="{{.Name}}" required pattern="[a-z0-9][a-z0-9._-]*" autocomplete="off" spellcheck="false" aria-label="Service name">
+        </td>
+        <td class="c-target">
+          {{if .Corrupt}}<span class="badge">unparseable</span>{{else}}<input class="cell-cid" form="f-{{.Name}}" type="text" name="container" value="{{.Container}}" title="{{.Host}}{{.Path}}" autocomplete="off" spellcheck="false" aria-label="Container id for {{.Name}}">{{end}}
+        </td>
+        <td class="c-upd"><span class="target" title="{{.UpdatedAt}}">{{.Updated}}</span></td>
+        <td>
+          <textarea class="cell-curl" form="f-{{.Name}}" name="curl" required spellcheck="false" rows="1" aria-label="Raw curl for {{.Name}}">{{.Curl}}</textarea>
+        </td>
+        <td class="c-act">
+          <div class="acts">
+            <button class="iconbtn save" form="f-{{.Name}}" type="submit" title="Save {{.Name}}" aria-label="Save {{.Name}}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>
+            </button>
+            <button class="iconbtn del" form="f-{{.Name}}" type="submit" formmethod="post" formaction="/delete?t={{$.Token}}" formnovalidate title="Delete {{.Name}}" aria-label="Delete {{.Name}}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>
+            </button>
+          </div>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td class="c-name">
+          <form id="f-new" method="post" action="/save?t={{.Token}}"></form>
+          <input class="cell-name" form="f-new" type="text" name="name" required pattern="[a-z0-9][a-z0-9._-]*" placeholder="new-service" autocomplete="off" spellcheck="false" aria-label="New service name">
+        </td>
+        <td class="c-target"></td>
+        <td class="c-upd"></td>
+        <td>
+          <textarea class="cell-curl" form="f-new" name="curl" required spellcheck="false" rows="1" placeholder="Paste a curl" aria-label="New curl"></textarea>
+        </td>
+        <td class="c-act">
+          <div class="acts">
+            <button class="iconbtn save" form="f-new" type="submit" title="Add service" aria-label="Add service">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
+          </div>
+        </td>
+      </tr>
+    </tfoot>
+  </table>
+
+  {{if not .Rows}}<p class="empty">No stored curls yet. Add the first one in the row below.</p>{{end}}
+
+  <p class="foot-note">One file per service: <code>curls/&lt;name&gt;.curl</code>. A save writes that file; a name that already belongs to another service is refused. Run or exec with <kbd>portsh &lt;service&gt;</kbd>.</p>
+</main>
+</body>
+</html>{{end}}
