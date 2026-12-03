@@ -14,6 +14,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// streamCommand copies the exec session output to dst until the session ends.
+// A clean end returns nil; any other read error is returned so the caller does
+// not report a successful exit code for a dropped connection.
+// It sets no read deadline on purpose: a fixed one aborts legitimate silent
+// commands, so a genuinely stalled server waits until the human interrupts.
 func streamCommand(conn *websocket.Conn, dst io.Writer) error {
 	for {
 		_, data, err := conn.ReadMessage()

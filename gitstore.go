@@ -59,12 +59,18 @@ func gitStoreStatus(dir string) (gitStore, bool) {
 }
 
 // appendGitignore adds relPath + "/" to the repo's top-level .gitignore once.
+// It writes through a temp file and renames so a crash never truncates the
+// existing file, and keeps the current file mode (default 0644).
 func appendGitignore(topLevel, relPath string) error {
 	line := filepath.ToSlash(relPath) + "/"
 	path := filepath.Join(topLevel, ".gitignore")
 	content := ""
+	mode := os.FileMode(0o644)
 	if b, err := os.ReadFile(path); err == nil {
 		content = string(b)
+		if fi, err := os.Stat(path); err == nil {
+			mode = fi.Mode().Perm()
+		}
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -77,5 +83,26 @@ func appendGitignore(topLevel, relPath string) error {
 		content += "\n"
 	}
 	content += line + "\n"
-	return os.WriteFile(path, []byte(content), 0o644)
+
+	tmp, err := os.CreateTemp(topLevel, ".gitignore.tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	return nil
 }

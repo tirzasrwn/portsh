@@ -89,13 +89,16 @@ limits: no `find -delete/-exec`, no `sed -i` or `w`, no `sort/uniq -o`, no
 no `ip set/add/del/change/flush/replace`, `systemctl`/`service` only
 status/show/cat/list-/is-, and `docker`/`kubectl` only read verbs.
 
-Chaining (`; && || &`), redirection (`< >`), command substitution (backtick,
-`$( )`, `${ }`), `system(`/`|getline` and a bare interactive shell are refused;
-pipes are fine when every segment is allowlisted, and `2>/dev/null` / `2>&1`
-are stripped before the check. `sed` rejects in-place editing in any short-flag
-cluster (`-i`, `-ni`), `sort` rejects `-oFILE`, `hostname` rejects `-Ffile`,
-`awk` rejects output pipes and `@load`/`@include`, and `xxd` rejects `-r` and an
-output-file argument.
+Chaining (`; && || &`), a `||` or a pipe glued to the next command (`ls |rm`),
+redirection (`< >`), command substitution (backtick, `$( )`, `${ }`),
+`system(`/`|getline` and a bare interactive shell are refused; pipes are fine
+when every segment is allowlisted, and `2>/dev/null` / `2>&1` are stripped
+before the check. `sed` rejects in-place editing in any short-flag cluster
+(`-i`, `-ni`) and a script file (`-f`, `-nf`), `sort` rejects `-oFILE` and any
+cluster hiding `o`, `hostname` rejects `-Ffile` and any cluster hiding `F`,
+`awk` rejects script files (`-f`/`--file`), output pipes and `@load`/`@include`,
+and `xxd` rejects `-r` and an output-file argument. GNU long options are refused
+by any unambiguous abbreviation too (`--in-p`, `--out=`, `--fil=`).
 
 ```sh
 ./portsh --curl-file request.curl --cmd "rm -rf /app"   # exit 3, blocked

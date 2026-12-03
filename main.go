@@ -50,7 +50,7 @@ func storedInsecureWarning(storedInsecure, flagInsecure bool) string {
 	if !storedInsecure || flagInsecure {
 		return ""
 	}
-	return "portsh: warning: stored curl contains -k, TLS certificate verification is disabled"
+	return "portsh: warning: the curl contains -k, TLS certificate verification is disabled"
 }
 
 func main() {
