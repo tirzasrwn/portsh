@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -128,17 +130,76 @@ func TestParseCurlDataASCII(t *testing.T) {
 }
 
 func TestParseCurlRejectsLossyBodyFlags(t *testing.T) {
-	for _, opt := range []string{"--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file"} {
-		t.Run(opt, func(t *testing.T) {
-			input := `curl 'https://h/api/endpoints/2/docker/containers/abc/exec' ` + opt + ` '{"a":1}'`
+	cases := []struct{ name, want, args string }{
+		{"--data-urlencode", "--data-urlencode", `--data-urlencode 'a=b'`},
+		{"--data-urlencode=", "--data-urlencode", `--data-urlencode=a=b`},
+		{"--json", "--json", `--json '{"a":1}'`},
+		{"--json=", "--json", `--json={"a":1}`},
+		{"-F", "-F", `-F 'file=@x'`},
+		{"-Fattached", "-F", `-Ffile=@x`},
+		{"--form", "--form", `--form 'file=@x'`},
+		{"--form=", "--form", `--form=file=@x`},
+		{"--form-string", "--form-string", `--form-string n=v`},
+		{"-T", "-T", `-T 'file'`},
+		{"-Tattached", "-T", `-Tfile`},
+		{"--upload-file", "--upload-file", `--upload-file 'file'`},
+		{"--upload-file=", "--upload-file", `--upload-file=file`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `curl 'https://h/api/endpoints/2/docker/containers/abc/exec' ` + tc.args
 			_, err := parseCurl(input)
 			if err == nil {
-				t.Fatalf("parseCurl accepted %s", opt)
+				t.Fatalf("parseCurl accepted %s", tc.name)
 			}
-			if !strings.Contains(err.Error(), opt) {
-				t.Fatalf("error %q does not name %s", err, opt)
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not name %s", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestShellWordsANSICHexBytes(t *testing.T) {
+	got, err := shellWords(`$'\xc3\xa9'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %#v, want one word", got)
+	}
+	want := []byte{0xc3, 0xa9}
+	if !bytes.Equal([]byte(got[0]), want) {
+		t.Fatalf("got bytes % x, want % x", []byte(got[0]), want)
+	}
+}
+
+func TestShellWordsANSICLineContinuation(t *testing.T) {
+	got, err := shellWords("$'a\\\nb'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "ab" {
+		t.Fatalf("got %#v, want [ab]", got)
+	}
+}
+
+func TestShellWordsANSICUnterminated(t *testing.T) {
+	if _, err := shellWords(`$'abc`); err == nil {
+		t.Fatal("shellWords accepted an unterminated $'...' string")
+	}
+}
+
+func TestParseCurlANSICJSONBody(t *testing.T) {
+	got, err := parseCurl("curl 'https://h/api/endpoints/2/docker/containers/abc/exec' --data-raw $'{\\n  \"a\": 1\\n}'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"a\": 1\n}"
+	if string(got.body) != want {
+		t.Fatalf("body = %q, want %q", got.body, want)
+	}
+	if !json.Valid(got.body) {
+		t.Fatalf("body is not valid JSON: %q", got.body)
 	}
 }
 

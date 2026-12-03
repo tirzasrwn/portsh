@@ -61,6 +61,9 @@ func parseCurl(input string) (curlRequest, error) {
 				return curlRequest{}, fmt.Errorf("missing value for %s", words[i-1])
 			}
 		default:
+			if name, ok := lossyBodyOption(words[i]); ok {
+				return curlRequest{}, fmt.Errorf("%s is not supported: it changes the request body; paste the exact body instead", name)
+			}
 			if strings.HasPrefix(words[i], "http://") || strings.HasPrefix(words[i], "https://") {
 				rawURL = words[i]
 			}
@@ -80,6 +83,26 @@ func parseCurl(input string) (curlRequest, error) {
 		return curlRequest{}, errors.New("cURL request body must be valid JSON")
 	}
 	return result, nil
+}
+
+func lossyBodyOption(word string) (string, bool) {
+	switch {
+	case strings.HasPrefix(word, "--data-urlencode="):
+		return "--data-urlencode", true
+	case strings.HasPrefix(word, "--json="):
+		return "--json", true
+	case strings.HasPrefix(word, "--form="):
+		return "--form", true
+	case strings.HasPrefix(word, "--form-string"):
+		return "--form-string", true
+	case strings.HasPrefix(word, "--upload-file="):
+		return "--upload-file", true
+	case strings.HasPrefix(word, "-F") && len(word) > 2:
+		return "-F", true
+	case strings.HasPrefix(word, "-T") && len(word) > 2:
+		return "-T", true
+	}
+	return "", false
 }
 
 func isContainerExecPath(path string) bool {
@@ -152,6 +175,10 @@ func shellWords(input string) ([]string, error) {
 			i += 2 // consume $'
 			for i < len(runes) && runes[i] != '\'' {
 				if runes[i] == '\\' && i+1 < len(runes) {
+					if runes[i+1] == '\n' {
+						i += 2 // line continuation
+						continue
+					}
 					i++
 					switch runes[i] {
 					case 'n':
@@ -172,7 +199,7 @@ func shellWords(input string) ([]string, error) {
 						hi, okHi := hexValue(runes, i+1)
 						lo, okLo := hexValue(runes, i+2)
 						if okHi && okLo {
-							current.WriteRune(rune(hi<<4 | lo))
+							current.WriteByte(byte(hi<<4 | lo))
 							i += 2
 						} else {
 							current.WriteRune('\\')
