@@ -25,7 +25,17 @@ type options struct {
 	curlFile string
 	insecure bool
 	timeout  time.Duration
-	cmd      string
+	cmd        string
+	allowWrite bool
+}
+
+// guardReadOnly is the default posture: observation only. Changing the
+// container needs an explicit -allow-write from the human.
+func (o options) guardReadOnly() error {
+	if o.allowWrite {
+		return nil
+	}
+	return readOnlyError(o.cmd)
 }
 
 func main() {
@@ -45,6 +55,7 @@ func run() (int, error) {
 	flag.StringVar(&opts.cmd, "cmd", "", "run a command with /bin/sh -c instead of an interactive shell, and exit with its status")
 	flag.BoolVar(&opts.insecure, "insecure", false, "skip TLS certificate verification")
 	flag.DurationVar(&opts.timeout, "timeout", 30*time.Second, "HTTP and WebSocket connection timeout")
+	flag.BoolVar(&opts.allowWrite, "allow-write", false, "allow commands that change the container (default is read-only)")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: portsh [options] [copied exec cURL command]")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /containers/<id>/exec.")
@@ -53,6 +64,10 @@ func run() (int, error) {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+
+	if err := opts.guardReadOnly(); err != nil {
+		return 3, err
+	}
 
 	raw, err := readCurlInput(opts.curlFile, flag.Args())
 	if err != nil {

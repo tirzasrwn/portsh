@@ -45,6 +45,17 @@ To run a single command instead of opening an interactive shell:
 
 `--cmd` wraps the value in `/bin/sh -c`, prints the output, and exits with the command's exit status, so it works in scripts and CI. The output has stderr merged into stdout: Portainer's exec WebSocket drops the separate stderr stream.
 
+## Read-only by default
+
+`portsh` only runs observation commands unless you pass `-allow-write`. The allowlist covers `ls cat head tail grep sed -n awk jq stat du df find`, `ps id hostname date free`, `ss netstat ip route`, `journalctl`, `systemctl status|show|cat|list-|is-`, and `docker|kubectl` read verbs. Chaining (`; && || &`), redirection (`< >`), command substitution (`` ` `` `$( )`) and a bare interactive shell are refused; `2>/dev/null` and `2>&1` are fine.
+
+```sh
+./portsh --curl-file request.curl --cmd "rm -rf /app"   # exit 3, blocked
+./portsh --curl-file request.curl -allow-write --cmd "sed -i 's/a/b/' /app/c.yaml"
+```
+
+The gate is best effort, not a sandbox: it is a default-deny allowlist plus a shell-metacharacter ban, not a full shell parser.
+
 A cURL command may also be passed as an argument. Run `./portsh -h` to see all options.
 
 The CLI extracts the Portainer URL, cookies, CSRF token, request body, endpoint ID, and TLS setting. It creates the Docker exec instance and attaches the local terminal to its WebSocket connection.

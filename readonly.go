@@ -1,0 +1,141 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// read-only mode: default-deny allowlist of observation-only commands.
+var readOnlyBins = map[string]bool{
+	"ls": true, "cat": true, "head": true, "tail": true, "grep": true,
+	"egrep": true, "zgrep": true, "zcat": true, "sed": true, "awk": true,
+	"jq": true, "wc": true, "sort": true, "uniq": true, "cut": true,
+	"tr": true, "nl": true, "od": true, "xxd": true, "strings": true,
+	"file": true, "stat": true, "du": true, "df": true, "find": true,
+	"realpath": true, "readlink": true, "basename": true, "dirname": true,
+	"diff": true, "cmp": true, "id": true, "whoami": true, "hostname": true,
+	"uname": true, "date": true, "uptime": true, "free": true, "ps": true,
+	"lsblk": true, "lsof": true, "ss": true, "netstat": true, "ip": true,
+	"route": true, "journalctl": true, "dmesg": true, "printenv": true,
+	"nproc": true, "getent": true, "tree": true, "which": true,
+	"md5sum": true, "sha1sum": true, "sha256sum": true,
+	"systemctl": true, "service": true, "docker": true, "kubectl": true,
+}
+
+// readOnlyError reports why cmd would change container state, or nil when it
+// only observes. It is a best-effort gate, not a sandbox: the allowlist plus
+// the shell-metacharacter ban, not a parser of every interpreter.
+func readOnlyError(cmd string) error {
+	if strings.TrimSpace(cmd) == "" {
+		return errors.New("read-only mode: -cmd is required; the interactive shell needs -allow-write, and writes are the human's to run")
+	}
+	// Discarding or merging stderr changes nothing on the container, so it is
+	// allowed; any remaining redirect still hits the ban below.
+	cmd = strings.ReplaceAll(cmd, "2>/dev/null", "")
+	cmd = strings.ReplaceAll(cmd, "2>&1", "")
+	if i := strings.IndexAny(cmd, ";&><`\n\t"); i >= 0 {
+		return fmt.Errorf("read-only mode: %q is not allowed", string(cmd[i]))
+	}
+	if strings.Contains(cmd, "$(") || strings.Contains(cmd, "${") {
+		return errors.New("read-only mode: command substitution is not allowed")
+	}
+	if strings.Contains(cmd, "system(") || strings.Contains(cmd, "|getline") {
+		return errors.New("read-only mode: interpreter escape is not allowed")
+	}
+	for _, segment := range strings.Split(cmd, "|") {
+		fields := strings.Fields(segment)
+		if len(fields) == 0 {
+			return errors.New("read-only mode: empty pipe segment")
+		}
+		bin := fields[0]
+		if i := strings.LastIndex(bin, "/"); i >= 0 {
+			bin = bin[i+1:]
+		}
+		if !readOnlyBins[bin] {
+			return fmt.Errorf("read-only mode: %q is not on the read-only allowlist; hand this command to the human (they can run it with -allow-write)", bin)
+		}
+		if err := readOnlyArgs(bin, fields[1:]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readOnlyArgs(bin string, args []string) error {
+	has := func(prefix string) bool {
+		for _, a := range args {
+			if strings.HasPrefix(a, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	switch bin {
+	case "find":
+		for _, a := range args {
+			switch a {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fls", "-fprintf":
+				return fmt.Errorf("read-only mode: find %s writes", a)
+			}
+		}
+	case "sed":
+		for _, a := range args {
+			if a == "-i" || strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
+				return errors.New("read-only mode: sed in-place edit writes files")
+			}
+			if a == "w" || a == "W" {
+				return errors.New("read-only mode: sed w command writes files")
+			}
+		}
+	case "sort", "uniq":
+		for _, a := range args {
+			if a == "-o" || strings.HasPrefix(a, "--output") {
+				return fmt.Errorf("read-only mode: %s -o writes files", bin)
+			}
+		}
+	case "date":
+		if has("-s") || has("--set") {
+			return errors.New("read-only mode: date -s sets the clock")
+		}
+	case "hostname":
+		for _, a := range args {
+			if !strings.HasPrefix(a, "-") {
+				return errors.New("read-only mode: hostname <name> renames the host")
+			}
+		}
+	case "journalctl":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--vacuum") || a == "--rotate" || a == "--flush" {
+				return errors.New("read-only mode: journalctl maintenance changes logs")
+			}
+		}
+	case "ip":
+		for _, a := range args {
+			switch a {
+			case "set", "add", "del", "change", "flush", "replace":
+				return errors.New("read-only mode: ip " + a + " changes the network")
+			}
+		}
+	case "systemctl", "service":
+		if !anyPrefix(args, "status", "show", "cat", "list-", "is-", "--version", "--help") {
+			return fmt.Errorf("read-only mode: %s only allowed with status/show/cat/list/is- subcommands", bin)
+		}
+	case "docker", "kubectl":
+		if !anyPrefix(args, "inspect", "logs", "ps", "stats", "images", "version", "info", "get", "describe", "top") {
+			return fmt.Errorf("read-only mode: %s only allowed with read subcommands", bin)
+		}
+	}
+	return nil
+}
+
+func anyPrefix(args []string, prefixes ...string) bool {
+	for _, a := range args {
+		for _, p := range prefixes {
+			if strings.HasPrefix(a, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
