@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,7 +49,9 @@ func containerSegment(curlText string) string {
 	return strings.TrimPrefix(req.url.Path[loc[0]:loc[1]], "/containers/")
 }
 
-// rewriteContainer swaps the container id in the curl's URL path.
+// rewriteContainer swaps the container id in the curl's URL path. It replaces
+// the URL shell word, not the path text, so a header or cookie that repeats the
+// URL or path is left alone and a percent-encoded URL still matches.
 func rewriteContainer(curlText, id string) (string, error) {
 	req, err := parseCurl(curlText)
 	if err != nil {
@@ -57,17 +61,62 @@ func rewriteContainer(curlText, id string) (string, error) {
 	if loc == nil {
 		return "", errors.New("curl has no container in its path")
 	}
-	newPath := req.url.Path[:loc[0]] + "/containers/" + id + req.url.Path[loc[1]:]
-	if !strings.Contains(curlText, req.url.Path) {
+	u := *req.url
+	u.Path = req.url.Path[:loc[0]] + "/containers/" + id + req.url.Path[loc[1]:]
+	u.RawPath = ""
+	out, ok := replaceShellWord(curlText, req.url.String(), u.String())
+	if !ok {
 		return "", errors.New("cannot locate the URL in the curl")
 	}
-	return strings.Replace(curlText, req.url.Path, newPath, 1), nil
+	return out, nil
+}
+
+// replaceShellWord swaps the first occurrence of old that is a whole shell
+// word, so old appearing inside a header value does not match.
+func replaceShellWord(text, old, new string) (string, bool) {
+	for i := 0; ; {
+		j := strings.Index(text[i:], old)
+		if j < 0 {
+			return "", false
+		}
+		j += i
+		end := j + len(old)
+		if isShellWord(text, j, end) {
+			return text[:j] + new + text[end:], true
+		}
+		i = j + 1
+	}
+}
+
+// isShellWord reports whether text[at:end] is a word on its own: the space
+// delimited token around it unquotes to exactly that text.
+func isShellWord(text string, at, end int) bool {
+	start := at
+	for start > 0 && !isShellSpace(text[start-1]) {
+		start--
+	}
+	stop := end
+	for stop < len(text) && !isShellSpace(text[stop]) {
+		stop++
+	}
+	w := text[start:stop]
+	if len(w) >= 2 && (w[0] == '\'' || w[0] == '"') && w[len(w)-1] == w[0] {
+		w = w[1 : len(w)-1]
+	}
+	w = strings.TrimSuffix(w, `\`) // unquoted word before a line continuation
+	return w == text[at:end]
+}
+
+func isShellSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 type uiServer struct {
 	dir   string
 	token string
 	tpl   *template.Template
+	// mu serialises read-modify-write of the store between requests.
+	mu sync.Mutex
 }
 
 func newUIServer(dir string) (*uiServer, error) {
@@ -99,7 +148,7 @@ func (s *uiServer) requireToken(next http.Handler) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if t := r.URL.Query().Get("t"); t != "" && t == s.token {
+		if t := r.URL.Query().Get("t"); t != "" && subtle.ConstantTimeCompare([]byte(t), []byte(s.token)) == 1 {
 			http.SetCookie(w, &http.Cookie{
 				Name:     "portsh_ui",
 				Value:    s.token,
@@ -110,7 +159,7 @@ func (s *uiServer) requireToken(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if c, err := r.Cookie("portsh_ui"); err == nil && c.Value == s.token {
+		if c, err := r.Cookie("portsh_ui"); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.token)) == 1 {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -205,38 +254,48 @@ func (s *uiServer) handleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	original := strings.TrimSpace(r.PostFormValue("original"))
-	if !validServiceName(name) {
-		http.Error(w, "invalid service name; use lowercase letters, digits, dot, dash, underscore", http.StatusBadRequest)
+	text := r.PostFormValue("curl")
+	container := strings.TrimSpace(r.PostFormValue("container"))
+
+	s.mu.Lock()
+	status, err := s.save(name, original, text, container)
+	s.mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), status)
 		return
+	}
+	http.Redirect(w, r, "/?t="+s.token, http.StatusSeeOther)
+}
+
+// save validates and writes one service. Callers hold s.mu: the existence
+// check and the write must be atomic against another request.
+func (s *uiServer) save(name, original, text, container string) (int, error) {
+	if !validServiceName(name) {
+		return http.StatusBadRequest, errors.New("invalid service name; use lowercase letters, digits, dot, dash, underscore")
 	}
 	if name != original {
 		if _, err := readService(s.dir, name); err == nil {
-			http.Error(w, fmt.Sprintf("%q already exists; delete it first or edit that service", name), http.StatusConflict)
-			return
+			return http.StatusConflict, fmt.Errorf("%q already exists; delete it first or edit that service", name)
 		}
 	}
-	text := r.PostFormValue("curl")
 	if _, err := parseCurl(text); err != nil {
-		http.Error(w, "invalid curl: "+err.Error(), http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, fmt.Errorf("invalid curl: %w", err)
 	}
 	baseline := ""
 	if original != "" {
 		baseline, _ = readService(s.dir, original)
 	}
-	text, err := s.applyContainerField(baseline, text, strings.TrimSpace(r.PostFormValue("container")))
+	text, err := s.applyContainerField(baseline, text, container)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, err
 	}
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
 	if err := writeService(s.dir, name, text); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return http.StatusInternalServerError, err
 	}
-	http.Redirect(w, r, "/?t="+s.token, http.StatusSeeOther)
+	return http.StatusSeeOther, nil
 }
 
 func (s *uiServer) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +308,10 @@ func (s *uiServer) handleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid service name", http.StatusBadRequest)
 		return
 	}
-	if err := deleteService(s.dir, name); err != nil {
+	s.mu.Lock()
+	err := deleteService(s.dir, name)
+	s.mu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -263,12 +325,18 @@ func (s *uiServer) handleGitignore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	s.mu.Lock()
 	st, ok := gitStoreStatus(s.dir)
+	var err error
+	if ok {
+		err = appendGitignore(st.TopLevel, st.RelPath)
+	}
+	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "not inside a git repository", http.StatusBadRequest)
 		return
 	}
-	if err := appendGitignore(st.TopLevel, st.RelPath); err != nil {
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -338,7 +406,7 @@ func normalizeUIAddr(addr string) (string, error) {
 		}
 		return "", fmt.Errorf("invalid -addr %q: use host:port or a port", addr)
 	}
-	if _, err := strconv.Atoi(port); err != nil {
+	if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
 		return "", fmt.Errorf("invalid port in -addr %q", addr)
 	}
 	if strings.EqualFold(host, "localhost") {
@@ -387,13 +455,22 @@ func (s *uiServer) run(addr string, openBrowser bool) error {
 	return http.Serve(ln, s.handler())
 }
 
-func openInBrowser(url string) {
+// openInBrowser starts the platform opener and reaps the child. It only runs
+// the binary LookPath found, and reports why nothing opened.
+func openInBrowser(url string) error {
 	for _, bin := range []string{"xdg-open", "open"} {
-		if _, err := exec.LookPath(bin); err == nil {
-			exec.Command(bin, url).Start()
-			return
+		path, err := exec.LookPath(bin)
+		if err != nil {
+			continue
 		}
+		cmd := exec.Command(path, url)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("open browser: %w", err)
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
 	}
+	return errors.New("no browser opener found (xdg-open or open)")
 }
 
 // runUI is the `portsh ui` subcommand.
