@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -51,5 +53,52 @@ func TestResolveService(t *testing.T) {
 	}
 	if _, err := resolveService(dir, "missing"); err == nil {
 		t.Error("resolveService(missing) succeeded, want an error")
+	}
+}
+
+func TestDeriveExecFromLogsCurl(t *testing.T) {
+	raw := `curl 'https://h/api/endpoints/2/docker/containers/abc/logs?tail=100&timestamps=0' -H 'X-CSRF-Token: t' -b 'portainer_api_key=k'`
+	c, err := parseCurl(raw)
+	if err != nil {
+		t.Fatalf("parseCurl: %v", err)
+	}
+	got, err := deriveExec(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got.url.Path, "/containers/abc/exec") {
+		t.Errorf("path = %q", got.url.Path)
+	}
+	if got.url.RawQuery != "" {
+		t.Errorf("logs query kept: %q", got.url.RawQuery)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(got.body, &body); err != nil {
+		t.Fatalf("body not JSON: %v", err)
+	}
+	if stdin, _ := body["AttachStdin"].(bool); !stdin {
+		t.Error("AttachStdin should be true for an interactive shell")
+	}
+}
+
+func TestDeriveExecKeepsExecCurl(t *testing.T) {
+	raw := `curl 'https://h/api/endpoints/2/docker/containers/abc/exec' -X POST -H 'X-CSRF-Token: t' -b 'portainer_api_key=k' --data '{"Cmd":["bash"],"Tty":true}'`
+	c, err := parseCurl(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := deriveExec(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got.body), "bash") || !strings.HasSuffix(got.url.Path, "/exec") {
+		t.Errorf("exec curl changed: %q %s", got.url.Path, got.body)
+	}
+}
+
+func TestParseCurlRejectsUnknownContainerPath(t *testing.T) {
+	raw := `curl 'https://h/api/endpoints/2/docker/containers/abc/start' -H 'X-CSRF-Token: t' -b 'portainer_api_key=k'`
+	if _, err := parseCurl(raw); err == nil {
+		t.Error("non-container path accepted")
 	}
 }

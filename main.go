@@ -93,6 +93,10 @@ func run() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	req, err = deriveExec(req)
+	if err != nil {
+		return 0, err
+	}
 	if req.insecure {
 		opts.insecure = true
 	}

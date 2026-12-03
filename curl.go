@@ -71,16 +71,24 @@ func parseCurl(input string) (curlRequest, error) {
 	if err != nil {
 		return curlRequest{}, fmt.Errorf("parse exec URL: %w", err)
 	}
-	if !isContainerExecPath(result.url.Path) {
-		return curlRequest{}, errors.New("URL is not the Portainer exec endpoint; copy as cURL the POST request ending in /containers/<container-id>/exec, not /api/websocket/exec")
+	if !isContainerExecPath(result.url.Path) && !isContainerLogsPath(result.url.Path) {
+		return curlRequest{}, errors.New("cURL URL is not a Portainer container endpoint (logs or exec); copy the POST .../containers/<id>/exec or the GET .../containers/<id>/logs request, not /api/websocket/exec")
 	}
-	if len(result.body) == 0 || !json.Valid(result.body) {
+	if isContainerExecPath(result.url.Path) && (len(result.body) == 0 || !json.Valid(result.body)) {
 		return curlRequest{}, errors.New("cURL request body must be valid JSON")
 	}
 	return result, nil
 }
 
 func isContainerExecPath(path string) bool {
+	return isContainerPath(path, "exec")
+}
+
+func isContainerLogsPath(path string) bool {
+	return isContainerPath(path, "logs")
+}
+
+func isContainerPath(path, op string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	for i := 0; i < len(parts); i++ {
 		if parts[i] != "docker" {
@@ -90,7 +98,7 @@ func isContainerExecPath(path string) bool {
 		if containers < len(parts) && strings.HasPrefix(parts[containers], "v") {
 			containers++
 		}
-		return containers+2 < len(parts) && parts[containers] == "containers" && parts[containers+1] != "" && parts[containers+2] == "exec" && containers+3 == len(parts)
+		return containers+2 < len(parts) && parts[containers] == "containers" && parts[containers+1] != "" && parts[containers+2] == op && containers+3 == len(parts)
 	}
 	return false
 }

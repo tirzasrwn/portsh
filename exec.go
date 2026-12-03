@@ -83,3 +83,24 @@ func runCommand(c curlRequest, execID string, opts options) (int, error) {
 	}
 	return inspectExitCode(c, execID, opts)
 }
+
+// defaultExecBody is the interactive shell request used when the stored curl
+// is a logs request and portsh has to derive the exec request.
+func defaultExecBody() []byte {
+	return []byte(`{"Cmd":["/bin/sh"],"Tty":true,"AttachStdin":true,"AttachStdout":true,"AttachStderr":true}`)
+}
+
+// deriveExec turns a logs curl into the exec request for the same container.
+func deriveExec(c curlRequest) (curlRequest, error) {
+	switch {
+	case isContainerExecPath(c.url.Path):
+		return c, nil
+	case isContainerLogsPath(c.url.Path):
+		c.url.Path = strings.TrimSuffix(c.url.Path, "/logs") + "/exec"
+		c.url.RawQuery = ""
+		c.body = defaultExecBody()
+		return c, nil
+	default:
+		return curlRequest{}, errors.New("URL is not a Portainer container endpoint (logs or exec)")
+	}
+}
