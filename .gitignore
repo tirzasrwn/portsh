@@ -6,3 +6,6 @@ coverage.out
 .DS_Store
 .idea/
 .vscode/
+
+# stored portainer curls (live credentials)
+curls/

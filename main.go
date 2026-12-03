@@ -12,7 +12,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -22,12 +25,17 @@ import (
 )
 
 type options struct {
-	curlFile string
-	insecure bool
-	timeout  time.Duration
+	curlFile   string
+	insecure   bool
+	timeout    time.Duration
 	cmd        string
 	allowWrite bool
+	service    string
 }
+
+const defaultStoreDir = "curls"
+
+var serviceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // guardReadOnly is the default posture: observation only. Changing the
 // container needs an explicit -allow-write from the human.
@@ -50,15 +58,23 @@ func main() {
 }
 
 func run() (int, error) {
+	if len(os.Args) > 1 && os.Args[1] == "ui" {
+		return 0, execPortlogUI(os.Args[2:])
+	}
+
 	var opts options
 	flag.StringVar(&opts.curlFile, "curl-file", "", "read the copied Portainer exec endpoint cURL command from a file")
 	flag.StringVar(&opts.cmd, "cmd", "", "run a command with /bin/sh -c instead of an interactive shell, and exit with its status")
 	flag.BoolVar(&opts.insecure, "insecure", false, "skip TLS certificate verification")
 	flag.DurationVar(&opts.timeout, "timeout", 30*time.Second, "HTTP and WebSocket connection timeout")
 	flag.BoolVar(&opts.allowWrite, "allow-write", false, "allow commands that change the container (default is read-only)")
+	flag.StringVar(&opts.service, "service", "", "read the stored curl from ./curls/<name>.curl")
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: portsh [options] [copied exec cURL command]")
+		fmt.Fprintln(flag.CommandLine.Output(), "       portsh [options] <stored-service>")
+		fmt.Fprintln(flag.CommandLine.Output(), "       portsh ui [portlog ui arguments]")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /containers/<id>/exec.")
+		fmt.Fprintln(flag.CommandLine.Output(), "A stored service is read from ./curls/<name>.curl; `portsh ui` opens the same editor as portlog.")
 		fmt.Fprintln(flag.CommandLine.Output(), "Do not copy the /api/websocket/exec request; portsh creates that connection.")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nOptions:")
 		flag.PrintDefaults()
@@ -69,7 +85,7 @@ func run() (int, error) {
 		return 3, err
 	}
 
-	raw, err := readCurlInput(opts.curlFile, flag.Args())
+	raw, err := readStoreInput(opts, flag.Args())
 	if err != nil {
 		return 0, err
 	}
@@ -95,6 +111,23 @@ func run() (int, error) {
 		return runCommand(req, execID, opts)
 	}
 	return 0, attach(req, execID, opts)
+}
+
+// readStoreInput prefers --service, then a bare stored service name, then the
+// copied curl from --curl-file, arguments, or stdin.
+func readStoreInput(opts options, args []string) (string, error) {
+	if opts.service != "" {
+		return resolveService(defaultStoreDir, opts.service)
+	}
+	if len(args) == 1 {
+		arg := strings.TrimSpace(args[0])
+		if !strings.HasPrefix(strings.ToLower(arg), "curl") && serviceNameRE.MatchString(arg) {
+			if text, err := resolveService(defaultStoreDir, arg); err == nil {
+				return text, nil
+			}
+		}
+	}
+	return readCurlInput(opts.curlFile, args)
 }
 
 func readCurlInput(path string, args []string) (string, error) {
@@ -297,4 +330,27 @@ func responseError(action string, resp *http.Response) error {
 		return fmt.Errorf("%s: %s", action, resp.Status)
 	}
 	return fmt.Errorf("%s: %s: %s", action, resp.Status, message)
+}
+
+// execPortlogUI hands `portsh ui` to `portlog ui` so both tools edit the same
+// ./curls store without duplicating the UI.
+func execPortlogUI(args []string) error {
+	path, err := exec.LookPath("portlog")
+	if err != nil {
+		return errors.New("portlog not found in PATH; install it to use the curl editor")
+	}
+	argv := append([]string{"portlog", "ui"}, args...)
+	return syscall.Exec(path, argv, os.Environ())
+}
+
+// resolveService reads ./curls/<name>.curl for a stored curl.
+func resolveService(dir, name string) (string, error) {
+	if !serviceNameRE.MatchString(name) {
+		return "", fmt.Errorf("invalid service name %q", name)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name+".curl"))
+	if err != nil {
+		return "", fmt.Errorf("no stored curl for %q: %w", name, err)
+	}
+	return string(data), nil
 }

@@ -37,6 +37,21 @@ Alternatively, save the copied exec endpoint cURL command to a file:
 ./portsh --curl-file request.curl
 ```
 
+## Stored services and the shared editor
+
+`portsh` reads the same `./curls/<service>.curl` store as `portlog`:
+
+```sh
+portsh api-exec                    # runs curls/api-exec.curl
+portsh --service api-exec          # same, explicit
+portsh ui                          # opens `portlog ui` on the same store
+```
+
+Name exec curls with an `-exec` suffix (`api` for logs, `api-exec` for exec) so
+one container's two curls do not collide. `portsh ui` delegates to `portlog ui`,
+so the editor lives in one place and both tools see the same files. `curls/`
+holds live credentials; keep it gitignored.
+
 To run a single command instead of opening an interactive shell:
 
 ```sh
