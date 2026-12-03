@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -229,5 +230,66 @@ func TestSameOriginRequiredForPost(t *testing.T) {
 	resp := uiPost(t, s, "/save", url.Values{"name": {"api"}, "curl": {execCurlText}}, "http://evil.local")
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("cross-origin POST status = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestNormalizeUIAddr(t *testing.T) {
+	ok := map[string]string{
+		"":               "127.0.0.1:0",
+		"8080":           "127.0.0.1:8080",
+		"localhost:9":    "localhost:9",
+		"127.0.0.1:9":    "127.0.0.1:9",
+		"127.5.6.7:1234": "127.5.6.7:1234",
+	}
+	for in, want := range ok {
+		got, err := normalizeUIAddr(in)
+		if err != nil {
+			t.Errorf("normalizeUIAddr(%q) error: %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("normalizeUIAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, bad := range []string{"8.8.8.8:80", "example.com:80", "127.0.0.1:x", "::1"} {
+		if _, err := normalizeUIAddr(bad); err == nil {
+			t.Errorf("normalizeUIAddr(%q) = nil error, want error", bad)
+		}
+	}
+}
+
+func TestHandleDeleteAndGitignore(t *testing.T) {
+	s, dir := newTestUI(t)
+	if err := writeService(dir, "api", execCurlText); err != nil {
+		t.Fatal(err)
+	}
+	if resp := uiPost(t, s, "/delete", url.Values{"name": {"api"}}, ""); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("delete status = %d, want 303", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "api.curl")); !os.IsNotExist(err) {
+		t.Error("file still exists after delete")
+	}
+	if resp := uiPost(t, s, "/delete", url.Values{"name": {"Bad Name"}}, ""); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad name status = %d, want 400", resp.StatusCode)
+	}
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	runGit(t, root, "init", "-q")
+	gs, err := newUIServer(filepath.Join(root, "curls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := uiPost(t, gs, "/gitignore", url.Values{}, ""); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("gitignore status = %d, want 303", resp.StatusCode)
+	}
+	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "curls/") {
+		t.Errorf(".gitignore missing curls/: %s", data)
 	}
 }

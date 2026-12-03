@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"regexp"
 	"strings"
@@ -58,7 +57,7 @@ func main() {
 
 func run() (int, error) {
 	if len(os.Args) > 1 && os.Args[1] == "ui" {
-		return 0, execPortlogUI(os.Args[2:])
+		return 0, runUI(os.Args[2:])
 	}
 
 	var opts options
@@ -71,9 +70,9 @@ func run() (int, error) {
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: portsh [options] [copied exec cURL command]")
 		fmt.Fprintln(flag.CommandLine.Output(), "       portsh [options] <stored-service>")
-		fmt.Fprintln(flag.CommandLine.Output(), "       portsh ui [portlog ui arguments]")
+		fmt.Fprintln(flag.CommandLine.Output(), "       portsh ui [-addr host:port] [-no-open]")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nCopy as cURL the Portainer POST request ending in /containers/<id>/exec.")
-		fmt.Fprintln(flag.CommandLine.Output(), "A stored service is read from ./curls/<name>.curl; `portsh ui` opens the same editor as portlog.")
+		fmt.Fprintln(flag.CommandLine.Output(), "A stored service is read from ./curls/<name>.curl; `portsh ui` edits that store in a local browser page.")
 		fmt.Fprintln(flag.CommandLine.Output(), "Do not copy the /api/websocket/exec request; portsh creates that connection.")
 		fmt.Fprintln(flag.CommandLine.Output(), "\nOptions:")
 		flag.PrintDefaults()
@@ -332,17 +331,6 @@ func responseError(action string, resp *http.Response) error {
 		return fmt.Errorf("%s: %s", action, resp.Status)
 	}
 	return fmt.Errorf("%s: %s: %s", action, resp.Status, message)
-}
-
-// execPortlogUI hands `portsh ui` to `portlog ui` so both tools edit the same
-// ./curls store without duplicating the UI.
-func execPortlogUI(args []string) error {
-	path, err := exec.LookPath("portlog")
-	if err != nil {
-		return errors.New("portlog not found in PATH; install it to use the curl editor")
-	}
-	argv := append([]string{"portlog", "ui"}, args...)
-	return syscall.Exec(path, argv, os.Environ())
 }
 
 // resolveService reads ./curls/<name>.curl for a stored curl.
