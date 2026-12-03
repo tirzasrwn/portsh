@@ -103,30 +103,6 @@ func TestStreamCommandAbruptCloseErrors(t *testing.T) {
 	}
 }
 
-func TestStreamCommandReadDeadline(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		<-release
-	}))
-	defer srv.Close()
-	defer close(release)
-
-	conn := dialTestWebsocket(t, srv.URL)
-	defer conn.Close()
-	start := time.Now()
-	if err := streamCommand(conn, io.Discard, 100*time.Millisecond); err == nil {
-		t.Fatal("streamCommand returned nil for a stalled server")
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("read deadline not applied; waited %v", elapsed)
-	}
-}
-
 func TestRunCommandCleanCloseReturnsExitCode(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

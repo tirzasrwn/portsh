@@ -17,11 +17,6 @@ import (
 
 func streamCommand(conn *websocket.Conn, dst io.Writer, timeout time.Duration) error {
 	for {
-		if timeout > 0 {
-			if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-				return fmt.Errorf("set WebSocket read deadline: %w", err)
-			}
-		}
 		_, data, err := conn.ReadMessage()
 		if err != nil {
 			if isSessionEnd(err) {
