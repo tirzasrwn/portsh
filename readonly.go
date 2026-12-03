@@ -106,7 +106,7 @@ func readOnlyArgs(bin string, args []string) error {
 			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "i") {
 				return errors.New("read-only mode: sed in-place edit writes files")
 			}
-			if a == "-f" || strings.HasPrefix(a, "--file") {
+			if (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "f")) || strings.HasPrefix(a, "--file") {
 				return errors.New("read-only mode: sed -f runs a script this gate cannot read")
 			}
 			if sedWriteExec.MatchString(a) {

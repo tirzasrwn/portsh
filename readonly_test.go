@@ -77,6 +77,8 @@ func TestReadOnlyCheck(t *testing.T) {
 		"sort --compress-program='sh -c id' /app/x",
 		"sed -ni 's/a/b/p' /etc/passwd",
 		"sed -i.bak 's/a/b/' /app/c.yaml",
+		"sed -nf /app/script.sed /app/x",
+		"sed -Ef /app/script.sed /app/x",
 		"sort -o/tmp/x /etc/passwd",
 		"sort -o/app/out /app/in",
 		"hostname -F/etc/hostname",
