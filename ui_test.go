@@ -77,6 +77,23 @@ func TestRewriteContainerKeepsHeaderPathUntouched(t *testing.T) {
 	}
 }
 
+// TestRewriteContainerSkipsDataAsciiOperand keeps urlTokenIndex in sync with
+// parseCurl: a --data-ascii operand that looks like a URL must not win.
+func TestRewriteContainerSkipsDataAsciiOperand(t *testing.T) {
+	path := "/api/endpoints/1/docker/containers/" + idA + "/logs"
+	curlText := `curl 'https://p.local` + path + `' --data-ascii 'https://p.local` + path + `'`
+	got, err := rewriteContainer(curlText, idB)
+	if err != nil {
+		t.Fatalf("rewriteContainer: %v", err)
+	}
+	if !strings.Contains(got, "'https://p.local/api/endpoints/1/docker/containers/"+idB+"/logs'") {
+		t.Errorf("URL was not rewritten: %s", got)
+	}
+	if !strings.Contains(got, "--data-ascii 'https://p.local"+path+"'") {
+		t.Errorf("--data-ascii operand was rewritten: %s", got)
+	}
+}
+
 // TestRewriteContainerPercentEncodedPath pins the decoded-path vs encoded-text
 // mismatch: the stored curl holds the escaped form, url.Path the decoded one.
 func TestRewriteContainerPercentEncodedPath(t *testing.T) {

@@ -92,7 +92,7 @@ func urlTokenIndex(words []string) int {
 	url := -1
 	for i := 0; i < len(words); i++ {
 		switch words[i] {
-		case "-H", "--header", "-b", "--cookie", "--data", "--data-raw", "--data-binary", "-d",
+		case "-H", "--header", "-b", "--cookie", "--data", "--data-raw", "--data-binary", "--data-ascii", "-d",
 			"-X", "--request", "-A", "--user-agent", "-e", "--referer":
 			i++ // operand, consumed exactly like parseCurl
 		default:
