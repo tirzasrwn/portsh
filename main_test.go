@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -100,5 +104,48 @@ func TestParseCurlRejectsUnknownContainerPath(t *testing.T) {
 	raw := `curl 'https://h/api/endpoints/2/docker/containers/abc/start' -H 'X-CSRF-Token: t' -b 'portainer_api_key=k'`
 	if _, err := parseCurl(raw); err == nil {
 		t.Error("non-container path accepted")
+	}
+}
+
+func TestCreateExecSetsJSONContentType(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Content-Type")
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"Id":"exec1"}`)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL + "/api/endpoints/2/docker/containers/abc/exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := curlRequest{url: u, headers: http.Header{}, body: defaultExecBody()}
+	if _, err := createExec(c, options{timeout: 5 * time.Second}); err != nil {
+		t.Fatalf("createExec: %v", err)
+	}
+	if got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+}
+
+func TestDeriveExecTrimsTrailingSlash(t *testing.T) {
+	raw := `curl 'https://h/api/endpoints/2/docker/containers/abc/logs/?tail=5' -H 'X-CSRF-Token: t' -b 'portainer_api_key=k'`
+	c, err := parseCurl(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := deriveExec(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(got.url.Path, "/containers/abc/exec") {
+		t.Errorf("path = %q", got.url.Path)
+	}
+}
+
+func TestReadStoreInputReportsMissingService(t *testing.T) {
+	_, err := readStoreInput(options{}, []string{"typo"})
+	if err == nil || !strings.Contains(err.Error(), "no stored curl") {
+		t.Errorf("err = %v, want a no-stored-curl error", err)
 	}
 }

@@ -96,7 +96,7 @@ func deriveExec(c curlRequest) (curlRequest, error) {
 	case isContainerExecPath(c.url.Path):
 		return c, nil
 	case isContainerLogsPath(c.url.Path):
-		c.url.Path = strings.TrimSuffix(c.url.Path, "/logs") + "/exec"
+		c.url.Path = strings.TrimSuffix(strings.TrimSuffix(c.url.Path, "/"), "/logs") + "/exec"
 		c.url.RawQuery = ""
 		c.body = defaultExecBody()
 		return c, nil

@@ -126,9 +126,7 @@ func readStoreInput(opts options, args []string) (string, error) {
 	if len(args) == 1 {
 		arg := strings.TrimSpace(args[0])
 		if !strings.HasPrefix(strings.ToLower(arg), "curl") && serviceNameRE.MatchString(arg) {
-			if text, err := resolveService(defaultStoreDir, arg); err == nil {
-				return text, nil
-			}
+			return resolveService(defaultStoreDir, arg)
 		}
 	}
 	return readCurlInput(opts.curlFile, args)
@@ -167,6 +165,7 @@ func createExec(c curlRequest, opts options) (string, error) {
 		return "", fmt.Errorf("create request: %w", err)
 	}
 	copyHeaders(req.Header, c.headers)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("create exec: %w", err)
