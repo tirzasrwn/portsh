@@ -33,6 +33,7 @@ func TestReadOnlyCheck(t *testing.T) {
 		"docker logs --tail 20 app",
 		"grep -n 'log level' /app/conf",
 		"awk '{print $1}' /app/f",
+		"awk -F: '{print $1}' /etc/passwd",
 		"ls -lh /var/log 2>/dev/null",
 		"du -sh /app/logs 2>/dev/null",
 		"sort /app/f",
@@ -40,6 +41,10 @@ func TestReadOnlyCheck(t *testing.T) {
 		"hostname",
 		"hostname -f",
 		"xxd /app/f",
+		"sed -e's/foo/bar/' /app/f",
+		"sed -ne's/foo/bar/' /app/f",
+		"sed -e 's/x/y/' /app/f",
+		"sed -n -e 's/x/y/p' /app/f",
 	}
 	for _, cmd := range allowed {
 		if err := readOnlyError(cmd); err != nil {
@@ -89,6 +94,23 @@ func TestReadOnlyCheck(t *testing.T) {
 		"xxd -r in out",
 		"xxd in out",
 		"xxd --revert in out",
+		"sort -no/tmp/x /etc/passwd",
+		"sort -uo/tmp/x /etc/passwd",
+		"sort -rno/tmp/x /etc/passwd",
+		"hostname -iF/etc/hostname",
+		"hostname -fF/etc/hostname",
+		"hostname -dF/etc/hostname",
+		"sed --in-pl 's/a/b/' /app/f",
+		"sed --in-p 's/a/b/' /app/f",
+		"sed --expression='1w /tmp/x' /app/f",
+		"sort --out=/tmp/x /app/f",
+		"hostname --fil=/etc/hostname",
+		"hostname --fi=/etc/hostname",
+		"awk -f /app/x.awk /app/f",
+		"awk -nf /app/x.awk /app/f",
+		"awk --file=/app/x.awk /app/f",
+		"awk --fil=/app/x.awk /app/f",
+		"awk 'BEGIN{system (\"id\")}'",
 		"",
 	}
 	for _, cmd := range denied {
