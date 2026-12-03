@@ -35,6 +35,11 @@ func TestReadOnlyCheck(t *testing.T) {
 		"awk '{print $1}' /app/f",
 		"ls -lh /var/log 2>/dev/null",
 		"du -sh /app/logs 2>/dev/null",
+		"sort /app/f",
+		"sort -n /app/f",
+		"hostname",
+		"hostname -f",
+		"xxd /app/f",
 	}
 	for _, cmd := range allowed {
 		if err := readOnlyError(cmd); err != nil {
@@ -70,6 +75,18 @@ func TestReadOnlyCheck(t *testing.T) {
 		"sed -n '1e id' /app/x",
 		"sed -n '1w /tmp/x' /app/x",
 		"sort --compress-program='sh -c id' /app/x",
+		"sed -ni 's/a/b/p' /etc/passwd",
+		"sed -i.bak 's/a/b/' /app/c.yaml",
+		"sort -o/tmp/x /etc/passwd",
+		"sort -o/app/out /app/in",
+		"hostname -F/etc/hostname",
+		"hostname --file=/etc/hostname",
+		"hostname web1",
+		"awk 'BEGIN{print \"x\" | \"sh\"}'",
+		"awk '@load \"x\"'",
+		"xxd -r in out",
+		"xxd in out",
+		"xxd --revert in out",
 		"",
 	}
 	for _, cmd := range denied {

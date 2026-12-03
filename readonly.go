@@ -100,7 +100,10 @@ func readOnlyArgs(bin string, args []string) error {
 		}
 	case "sed":
 		for _, a := range args {
-			if strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
+			if strings.HasPrefix(a, "--in-place") {
+				return errors.New("read-only mode: sed in-place edit writes files")
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "i") {
 				return errors.New("read-only mode: sed in-place edit writes files")
 			}
 			if a == "-f" || strings.HasPrefix(a, "--file") {
@@ -112,9 +115,30 @@ func readOnlyArgs(bin string, args []string) error {
 		}
 	case "sort", "uniq":
 		for _, a := range args {
-			if a == "-o" || strings.HasPrefix(a, "--output") || strings.HasPrefix(a, "--compress-program") {
+			if strings.HasPrefix(a, "-o") || strings.HasPrefix(a, "--output") || strings.HasPrefix(a, "--compress-program") {
 				return fmt.Errorf("read-only mode: %s %s writes or executes", bin, a)
 			}
+		}
+	case "awk":
+		for _, a := range args {
+			if strings.Contains(a, "|") || strings.Contains(a, "@load") || strings.Contains(a, "@include") {
+				return errors.New("read-only mode: awk output pipe or include runs commands")
+			}
+		}
+	case "xxd":
+		files := 0
+		for _, a := range args {
+			if a == "-r" || strings.HasPrefix(a, "--revert") {
+				return errors.New("read-only mode: xxd -r writes files")
+			}
+			if !strings.HasPrefix(a, "-") {
+				files++
+			}
+		}
+		// ponytail: option values count as file args, so `xxd -l 16 f` is
+		// refused too. The gate errs closed; parsing xxd options is not worth it.
+		if files > 1 {
+			return errors.New("read-only mode: xxd input output writes a file")
 		}
 	case "date":
 		if has("-s") || has("--set") {
@@ -122,6 +146,9 @@ func readOnlyArgs(bin string, args []string) error {
 		}
 	case "hostname":
 		for _, a := range args {
+			if strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "--file") {
+				return errors.New("read-only mode: hostname -F reads a file and renames the host")
+			}
 			if !strings.HasPrefix(a, "-") {
 				return errors.New("read-only mode: hostname <name> renames the host")
 			}
