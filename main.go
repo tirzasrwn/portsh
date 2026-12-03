@@ -44,6 +44,15 @@ func (o options) guardReadOnly() error {
 	return readOnlyError(o.cmd)
 }
 
+// storedInsecureWarning flags a stored curl whose -k disables TLS verification
+// even though the human did not pass --insecure.
+func storedInsecureWarning(storedInsecure, flagInsecure bool) string {
+	if !storedInsecure || flagInsecure {
+		return ""
+	}
+	return "portsh: warning: stored curl contains -k, TLS certificate verification is disabled"
+}
+
 func main() {
 	code, err := run()
 	if err != nil {
@@ -94,6 +103,9 @@ func run() (int, error) {
 	req, err = deriveExec(req)
 	if err != nil {
 		return 0, err
+	}
+	if msg := storedInsecureWarning(req.insecure, opts.insecure); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
 	}
 	if req.insecure {
 		opts.insecure = true

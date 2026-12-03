@@ -143,6 +143,24 @@ func TestDeriveExecTrimsTrailingSlash(t *testing.T) {
 	}
 }
 
+func TestStoredInsecureWarning(t *testing.T) {
+	cases := []struct {
+		stored, flag bool
+		want         bool
+	}{
+		{false, false, false},
+		{false, true, false},
+		{true, true, false},
+		{true, false, true},
+	}
+	for _, c := range cases {
+		got := storedInsecureWarning(c.stored, c.flag) != ""
+		if got != c.want {
+			t.Errorf("stored=%v flag=%v: warning=%v, want %v", c.stored, c.flag, got, c.want)
+		}
+	}
+}
+
 func TestReadStoreInputReportsMissingService(t *testing.T) {
 	_, err := readStoreInput(options{}, []string{"typo"})
 	if err == nil || !strings.Contains(err.Error(), "no stored curl") {
