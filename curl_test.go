@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseCurl(t *testing.T) {
 	input := `curl 'https://portainer.test:9443/api/endpoints/2/docker/containers/abc/exec' \
@@ -59,6 +62,83 @@ func TestShellWordsQuotedAndContinued(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("word %d: got %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestShellWordsANSICBody(t *testing.T) {
+	got, err := shellWords(`curl https://example.test --data-raw $'{"a":"b\nc"}'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"curl", "https://example.test", "--data-raw", "{\"a\":\"b\nc\"}"}
+	if len(got) != len(want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("word %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestShellWordsANSICEscapedQuote(t *testing.T) {
+	got, err := shellWords(`$'it\'s'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "it's" {
+		t.Fatalf("got %#v, want [it's]", got)
+	}
+}
+
+func TestShellWordsANSICDecodesEscapes(t *testing.T) {
+	got, err := shellWords(`$'a\tb\x41\q'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "a\tbA\\q" {
+		t.Fatalf("got %#v, want [a\\tbA\\\\q]", got)
+	}
+}
+
+func TestShellWordsDollarWithoutQuoteIsLiteral(t *testing.T) {
+	got, err := shellWords(`curl $HOME`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"curl", "$HOME"}
+	if len(got) != len(want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("word %d: got %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestParseCurlDataASCII(t *testing.T) {
+	got, err := parseCurl(`curl 'https://h/api/endpoints/2/docker/containers/abc/exec' --data-ascii '{"a":1}'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.body) != `{"a":1}` {
+		t.Fatalf("body = %q", got.body)
+	}
+}
+
+func TestParseCurlRejectsLossyBodyFlags(t *testing.T) {
+	for _, opt := range []string{"--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file"} {
+		t.Run(opt, func(t *testing.T) {
+			input := `curl 'https://h/api/endpoints/2/docker/containers/abc/exec' ` + opt + ` '{"a":1}'`
+			_, err := parseCurl(input)
+			if err == nil {
+				t.Fatalf("parseCurl accepted %s", opt)
+			}
+			if !strings.Contains(err.Error(), opt) {
+				t.Fatalf("error %q does not name %s", err, opt)
+			}
+		})
 	}
 }
 

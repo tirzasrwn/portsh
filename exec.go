@@ -5,11 +5,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
+
+func streamCommand(conn *websocket.Conn, dst io.Writer, timeout time.Duration) error {
+	for {
+		if timeout > 0 {
+			if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+				return fmt.Errorf("set WebSocket read deadline: %w", err)
+			}
+		}
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			if isSessionEnd(err) {
+				return nil
+			}
+			return fmt.Errorf("read command output: %w", err)
+		}
+		if _, err := dst.Write(data); err != nil {
+			return fmt.Errorf("write command output: %w", err)
+		}
+	}
+}
 
 // rewriteExecBody swaps the exec request body for a non-interactive shell command.
 func rewriteExecBody(raw []byte, command string) ([]byte, error) {
@@ -70,16 +94,9 @@ func runCommand(c curlRequest, execID string, opts options) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for {
-		_, data, err := conn.ReadMessage()
-		if err != nil {
-			conn.Close()
-			break
-		}
-		if _, err := os.Stdout.Write(data); err != nil {
-			conn.Close()
-			return 0, fmt.Errorf("write command output: %w", err)
-		}
+	defer conn.Close()
+	if err := streamCommand(conn, os.Stdout, opts.timeout); err != nil {
+		return 0, err
 	}
 	return inspectExitCode(c, execID, opts)
 }

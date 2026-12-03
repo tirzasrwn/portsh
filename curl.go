@@ -45,12 +45,14 @@ func parseCurl(input string) (curlRequest, error) {
 				return curlRequest{}, errors.New("missing cookie value")
 			}
 			result.headers.Set("Cookie", words[i])
-		case "--data", "--data-raw", "--data-binary", "-d":
+		case "--data", "--data-raw", "--data-binary", "--data-ascii", "-d":
 			i++
 			if i >= len(words) {
 				return curlRequest{}, errors.New("missing request body")
 			}
 			result.body = []byte(words[i])
+		case "--data-urlencode", "--json", "-F", "--form", "-T", "--upload-file":
+			return curlRequest{}, fmt.Errorf("%s is not supported: it changes the request body; paste the exact body instead", words[i])
 		case "-k", "--insecure":
 			result.insecure = true
 		case "-X", "--request", "-A", "--user-agent", "-e", "--referer":
@@ -146,6 +148,50 @@ func shellWords(input string) ([]string, error) {
 		case r == '\\':
 			escaped = true
 			active = true
+		case r == '$' && i+1 < len(runes) && runes[i+1] == '\'':
+			i += 2 // consume $'
+			for i < len(runes) && runes[i] != '\'' {
+				if runes[i] == '\\' && i+1 < len(runes) {
+					i++
+					switch runes[i] {
+					case 'n':
+						current.WriteRune('\n')
+					case 't':
+						current.WriteRune('\t')
+					case 'r':
+						current.WriteRune('\r')
+					case '\\':
+						current.WriteRune('\\')
+					case '\'':
+						current.WriteRune('\'')
+					case '"':
+						current.WriteRune('"')
+					case '0':
+						current.WriteRune(0)
+					case 'x':
+						hi, okHi := hexValue(runes, i+1)
+						lo, okLo := hexValue(runes, i+2)
+						if okHi && okLo {
+							current.WriteRune(rune(hi<<4 | lo))
+							i += 2
+						} else {
+							current.WriteRune('\\')
+							current.WriteRune('x')
+						}
+					default:
+						current.WriteRune('\\')
+						current.WriteRune(runes[i])
+					}
+					i++
+					continue
+				}
+				current.WriteRune(runes[i])
+				i++
+			}
+			if i >= len(runes) {
+				return nil, errors.New("unterminated quote")
+			}
+			active = true
 		case r == '\'' || r == '"':
 			quote = r
 			active = true
@@ -170,4 +216,19 @@ func shellWords(input string) ([]string, error) {
 		words = append(words, current.String())
 	}
 	return words, nil
+}
+
+func hexValue(runes []rune, i int) (int, bool) {
+	if i >= len(runes) {
+		return 0, false
+	}
+	switch r := runes[i]; {
+	case r >= '0' && r <= '9':
+		return int(r - '0'), true
+	case r >= 'a' && r <= 'f':
+		return int(r-'a') + 10, true
+	case r >= 'A' && r <= 'F':
+		return int(r-'A') + 10, true
+	}
+	return 0, false
 }
