@@ -10,12 +10,11 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-func streamCommand(conn *websocket.Conn, dst io.Writer, timeout time.Duration) error {
+func streamCommand(conn *websocket.Conn, dst io.Writer) error {
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
@@ -90,7 +89,7 @@ func runCommand(c curlRequest, execID string, opts options) (int, error) {
 		return 0, err
 	}
 	defer conn.Close()
-	if err := streamCommand(conn, os.Stdout, opts.timeout); err != nil {
+	if err := streamCommand(conn, os.Stdout); err != nil {
 		return 0, err
 	}
 	return inspectExitCode(c, execID, opts)

@@ -76,7 +76,7 @@ func TestStreamCommandCleanClose(t *testing.T) {
 	conn := dialTestWebsocket(t, srv.URL)
 	defer conn.Close()
 	var dst strings.Builder
-	if err := streamCommand(conn, &dst, 5*time.Second); err != nil {
+	if err := streamCommand(conn, &dst); err != nil {
 		t.Fatalf("streamCommand: %v", err)
 	}
 	if dst.String() != "hello" {
@@ -98,7 +98,7 @@ func TestStreamCommandAbruptCloseErrors(t *testing.T) {
 
 	conn := dialTestWebsocket(t, srv.URL)
 	defer conn.Close()
-	if err := streamCommand(conn, io.Discard, 5*time.Second); err == nil {
+	if err := streamCommand(conn, io.Discard); err == nil {
 		t.Fatal("streamCommand returned nil for an abrupt close")
 	}
 }
