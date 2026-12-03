@@ -44,16 +44,27 @@ Alternatively, save the copied exec endpoint cURL command to a file:
 ```sh
 portsh api                         # runs curls/api.curl
 portsh --service api               # same, explicit
-portsh ui                          # opens `portlog ui` on the same store
+portsh ui                          # local browser editor for the same store
 ```
 
 One curl per container is enough. A stored logs curl (`GET .../logs?tail=...`)
 becomes the exec request automatically: the path is switched to `/exec`, the
 logs query string is dropped, and a default interactive body is supplied
 (`--cmd` then rewrites it). A stored exec curl is used as-is. An `-exec` suffix
-is optional, not required. `portsh ui` delegates to `portlog ui`, so the editor
-lives in one place and both tools see the same files. `curls/` holds live
-credentials; keep it gitignored.
+is optional, not required. `curls/` holds live credentials; keep it gitignored.
+
+`portsh ui` serves its own editor for the store — no other binary needed:
+
+```sh
+portsh ui                       # prints http://127.0.0.1:<port>/?t=<token>, opens a browser
+portsh ui -no-open              # print the URL only
+portsh ui -addr 127.0.0.1:8080  # fixed loopback port
+```
+
+It binds loopback only (a non-loopback `-addr` is refused), every request needs
+the per-run token, and the page lists, edits, adds, and deletes
+`curls/<service>.curl`. Saving under a name that already belongs to another
+service is refused. The page never contacts Portainer.
 
 To run a single command instead of opening an interactive shell:
 
