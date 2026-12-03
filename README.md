@@ -65,7 +65,21 @@ To run a single command instead of opening an interactive shell:
 
 ## Read-only by default
 
-`portsh` only runs observation commands unless you pass `-allow-write`. The allowlist covers `ls cat head tail grep sed -n awk jq stat du df find`, `ps id hostname date free`, `ss netstat ip route`, `journalctl`, `systemctl status|show|cat|list-|is-`, and `docker|kubectl` read verbs. Chaining (`; && || &`), redirection (`< >`), command substitution (`` ` `` `$( )`) and a bare interactive shell are refused; `2>/dev/null` and `2>&1` are fine.
+`portsh` only runs observation commands unless you pass `-allow-write`. The
+default-deny allowlist is `ls cat head tail grep egrep zgrep zcat sed awk jq wc
+sort uniq cut tr nl od xxd strings file stat du df find realpath readlink
+basename dirname diff cmp id whoami hostname uname date uptime free ps lsblk
+lsof ss netstat ip route journalctl dmesg printenv nproc getent tree which
+md5sum sha1sum sha256sum systemctl service docker kubectl`, with per-argument
+limits: no `find -delete/-exec`, no `sed -i` or `w`, no `sort/uniq -o`, no
+`date -s`, no bare `hostname <name>`, no `journalctl --vacuum/--rotate/--flush`,
+no `ip set/add/del/change/flush/replace`, `systemctl`/`service` only
+status/show/cat/list-/is-, and `docker`/`kubectl` only read verbs.
+
+Chaining (`; && || &`), redirection (`< >`), command substitution (backtick,
+`$( )`, `${ }`), `system(`/`|getline` and a bare interactive shell are refused;
+pipes are fine when every segment is allowlisted, and `2>/dev/null` / `2>&1`
+are stripped before the check.
 
 ```sh
 ./portsh --curl-file request.curl --cmd "rm -rf /app"   # exit 3, blocked
