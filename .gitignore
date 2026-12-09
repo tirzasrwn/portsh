@@ -1,5 +1,5 @@
-portsh
-portsh.exe
+/portsh
+/portsh.exe
 *.test
 *.out
 coverage.out
